@@ -1,11 +1,10 @@
 # GptTrainstation
 
-A decoder that exists for test coverage, not for training a released model. It
-has no checkpoint and no state-dict adapter.
+A muP GQA decoder. It has no released checkpoint and no state-dict adapter.
 
-One `debugmodel` flavor uses GQA (CosSin RoPE, QK norm) in every layer and mixes
-every shared FFN type, repeating a four-layer pattern so every stage of a
-2-stage pipeline split sees each type:
+The `debugmodel` flavor exists for test coverage. It uses GQA (CosSin RoPE, QK
+norm) in every layer and mixes every shared FFN type, repeating a four-layer
+pattern so every stage of a 2-stage pipeline split sees each type:
 
 | layer % 4 | FFN |
 |---|---|
@@ -13,6 +12,25 @@ every shared FFN type, repeating a four-layer pattern so every stage of a
 | 1 | MoE, softmax router, routed experts only |
 | 2 | MoE, sigmoid router, shared experts, aux loss |
 | 3 | dense MLP |
+
+The `130m` flavor is a dense 24-layer model for real training runs: dim 640,
+10 query / 5 KV heads of dim 64, SwiGLU hidden 2176, and a 128,256-token vocab
+for the `trainstation-project/deepseek-v4-d1-tokenizer-digit-split` tokenizer.
+It has 129.8M non-embedding parameters plus 164.2M in the untied embedding and
+LM head. Its muP base width is 256 (`m_width=2.5`), with `m_emb` and
+`m_residual` copied from `debugmodel` (untuned). `gpt_trainstation_130m`
+trains it on Megatron data (512K-token global batch, 5000 steps, about 2.6B
+tokens). Launch it with the data passed on the command line:
+
+```bash
+DATA_PATHS=/data/shard_00000,/data/shard_00001 DATA_WEIGHTS="0.6 0.4" \
+  scripts/gpt_trainstation/pretrain_130m.sh --training.steps 5000
+```
+
+The script downloads the tokenizer if needed, puts `ninja` on `PATH`, and calls
+`run_train.sh` (`NGPU`, default 8). Without it, pass
+`--dataloader.data_paths a,b` and optionally `--dataloader.data_weights 0.6 0.4`
+yourself.
 
 Sharding and parallelize both reuse Qwen3's.
 

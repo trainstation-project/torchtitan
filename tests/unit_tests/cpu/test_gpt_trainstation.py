@@ -332,3 +332,23 @@ def test_debugmodel_megatron_feeds_model(tmp_path) -> None:
     loss = F.cross_entropy(logits.float(), batch["labels"])
     assert torch.isfinite(loss)
     loss.backward()
+
+
+def test_130m_size_and_forward() -> None:
+    torch.manual_seed(0)
+    build_config, _ = gpt_trainstation_configs["130m"]
+    config = build_config(
+        "flex", seq_len=_SEQ_LEN, initializer_range=0.02, attention_multiplier=None
+    )
+    assert len(config.layers) == 24
+    assert all(layer.moe is None for layer in config.layers)
+    model = _build_for_cpu(config)
+
+    num_params = sum(p.numel() for p in model.parameters())
+    num_embedding = model.tok_embeddings.weight.numel() + model.lm_head.weight.numel()
+    assert 125e6 < num_params - num_embedding < 135e6
+
+    tokens = torch.randint(0, config.vocab_size, (_SEQ_LEN,))
+    logits = model(tokens, torch.arange(_SEQ_LEN), None)
+    assert logits.shape == (_SEQ_LEN, config.vocab_size)
+    assert torch.isfinite(logits).all()

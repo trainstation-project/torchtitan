@@ -4,16 +4,19 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""GptTrainstation: one GQA decoder mixing dense MLP and MoE layers, for test coverage.
+"""GptTrainstation: a GQA decoder with muP, mixing dense MLP and MoE layers.
 
-Every layer uses GQA (CosSin RoPE, QK norm). The debug flavor repeats a
-four-layer FFN pattern so that every pipeline stage of a 2-stage split sees
-every FFN type:
+Every layer uses GQA (CosSin RoPE, QK norm). Flavors:
+
+``debugmodel`` repeats a four-layer FFN pattern so that every pipeline stage of
+a 2-stage split sees every FFN type:
 
     layer % 4 == 0: dense MLP
     layer % 4 == 1: MoE, softmax router, routed experts only
     layer % 4 == 2: MoE, sigmoid router, shared experts, aux loss
     layer % 4 == 3: dense MLP
+
+``130m`` is a dense 24-layer model with about 130M non-embedding parameters.
 """
 
 import math
@@ -82,7 +85,8 @@ class MuPConfig:
 
 
 # Arbitrary (untuned) values; the debug model only needs muP exercised.
-_DEBUG_MUP = MuPConfig(m_width=2.0, m_emb=12.0, m_residual=0.22)
+_DEBUG_MUP = MuPConfig(m_width=2, m_emb=12, m_residual=0.22)
+_MUP_130M = MuPConfig(m_width=2.5, m_emb=12, m_residual=0.284)
 
 
 def _normal_init(std: float) -> dict[str, Callable]:
@@ -115,6 +119,50 @@ def _experts_init(
         "w2_EDF": out_proj_init["weight"],
         "w3_EFD": hidden_init["weight"],
     }
+
+
+def _mup_inits(
+    *, initializer_range: float, mup: MuPConfig, n_layers: int
+) -> tuple[dict[str, Callable], dict[str, Callable]]:
+    """lm-engine "mup" init (plain normal, not truncated).
+
+    Returns ``(hidden_init, out_proj_init)``: hidden matrices use std
+    ``initializer_range / sqrt(m_width)``, and output projections (attention wo,
+    FFN and expert down projections) additionally divide by
+    ``sqrt(2 * n_layers)``. The embedding and LM head use std
+    ``initializer_range`` (see ``_model_config``).
+    """
+    hidden_std = initializer_range / math.sqrt(mup.m_width)
+    out_proj_std = hidden_std / math.sqrt(2 * n_layers)
+    return _normal_init(hidden_std), _normal_init(out_proj_std)
+
+
+def _model_config(
+    *,
+    dim: int,
+    vocab_size: int,
+    layers: list[GptTrainstationTransformerBlock.Config],
+    mup: MuPConfig,
+    initializer_range: float,
+) -> GptTrainstationModel.Config:
+    return GptTrainstationModel.Config(
+        dim=dim,
+        vocab_size=vocab_size,
+        tok_embeddings=Embedding.Config(
+            num_embeddings=vocab_size,
+            embedding_dim=dim,
+            param_init={"weight": partial(nn.init.normal_, std=initializer_range)},
+        ),
+        norm=_norm(dim),
+        lm_head=Linear.Config(
+            in_features=dim,
+            out_features=vocab_size,
+            param_init=_normal_init(initializer_range),
+        ),
+        layers=layers,
+        m_emb=mup.m_emb,
+        m_width=mup.m_width,
+    )
 
 
 def _norm(dim: int) -> RMSNorm.Config:
@@ -194,13 +242,9 @@ def _debugmodel(
 
     inner_attention = get_attention_config(attn_backend)
     rope = CosSinRoPE.Config(dim=head_dim, max_context_length=seq_len, theta=1000000.0)
-    # lm-engine "mup" init (plain normal, not truncated): the embedding and LM
-    # head use std initializer_range, hidden matrices initializer_range /
-    # sqrt(m_width), and output projections (attention wo, FFN and expert down
-    # projections) additionally divide by sqrt(2 * n_layers).
-    hidden_std = initializer_range / math.sqrt(_DEBUG_MUP.m_width)
-    hidden_init = _normal_init(hidden_std)
-    out_proj_init = _normal_init(hidden_std / math.sqrt(2 * n_layers))
+    hidden_init, out_proj_init = _mup_inits(
+        initializer_range=initializer_range, mup=_DEBUG_MUP, n_layers=n_layers
+    )
 
     layers = []
     for layer_id in range(n_layers):
@@ -251,28 +295,89 @@ def _debugmodel(
             )
         )
 
-    return GptTrainstationModel.Config(
+    return _model_config(
         dim=dim,
         vocab_size=vocab_size,
-        tok_embeddings=Embedding.Config(
-            num_embeddings=vocab_size,
-            embedding_dim=dim,
-            param_init={"weight": partial(nn.init.normal_, std=initializer_range)},
-        ),
-        norm=_norm(dim),
-        lm_head=Linear.Config(
-            in_features=dim,
-            out_features=vocab_size,
-            param_init=_normal_init(initializer_range),
-        ),
         layers=layers,
-        m_emb=_DEBUG_MUP.m_emb,
-        m_width=_DEBUG_MUP.m_width,
+        mup=_DEBUG_MUP,
+        initializer_range=initializer_range,
+    )
+
+
+def _dense_130m(
+    attn_backend: str,
+    moe_comm_backend: str = "standard",
+    non_blocking_capacity_factor: float | None = None,
+    *,
+    seq_len: int,
+    initializer_range: float,
+    attention_multiplier: float | None,
+) -> GptTrainstationModel.Config:
+    """Dense 24-layer model, sized for the deepseek-v4-d1 tokenizer.
+
+    About 130M non-embedding parameters, plus 2 x 82.1M for the untied
+    embedding and LM head. The vocab is the tokenizer's 128,148 ids padded to a multiple
+    of 128.
+    """
+    if moe_comm_backend != "standard" or non_blocking_capacity_factor is not None:
+        raise ValueError(
+            "The 130m flavor has no MoE layers; moe_comm_backend and "
+            "non_blocking_capacity_factor do not apply."
+        )
+    dim = 640
+    n_layers = 24
+    vocab_size = 128256
+    n_heads = 10
+    n_kv_heads = 5
+    head_dim = 64
+    hidden_dim = 2176
+
+    inner_attention = get_attention_config(attn_backend)
+    rope = CosSinRoPE.Config(dim=head_dim, max_context_length=seq_len, theta=1000000.0)
+    hidden_init, out_proj_init = _mup_inits(
+        initializer_range=initializer_range, mup=_MUP_130M, n_layers=n_layers
+    )
+
+    layers = [
+        GptTrainstationTransformerBlock.Config(
+            attention=make_gqa_config(
+                dim=dim,
+                n_heads=n_heads,
+                n_kv_heads=n_kv_heads,
+                head_dim=head_dim,
+                wqkv_param_init=hidden_init,
+                wo_param_init=out_proj_init,
+                inner_attention=inner_attention,
+                rope=rope,
+                qk_norm=_norm(head_dim),
+                attention_multiplier=attention_multiplier,
+            ),
+            attention_norm=_norm(dim),
+            ffn_norm=_norm(dim),
+            feed_forward=_ffn(
+                dim=dim,
+                hidden_dim=hidden_dim,
+                hidden_init=hidden_init,
+                out_proj_init=out_proj_init,
+            ),
+            moe=None,
+            m_residual=_MUP_130M.m_residual,
+        )
+        for _ in range(n_layers)
+    ]
+
+    return _model_config(
+        dim=dim,
+        vocab_size=vocab_size,
+        layers=layers,
+        mup=_MUP_130M,
+        initializer_range=initializer_range,
     )
 
 
 gpt_trainstation_configs = {
     "debugmodel": (_debugmodel, 4096),
+    "130m": (_dense_130m, 4096),
 }
 
 

@@ -112,6 +112,55 @@ def gpt_trainstation_debugmodel_megatron(
     return config
 
 
+def gpt_trainstation_130m(seq_len: int | None = None) -> Trainer.Config:
+    """Dense 24-layer, ~130M non-embedding params, muP AdamW on Megatron data.
+
+    Launch with ``scripts/gpt_trainstation/pretrain_130m.sh``, which passes the
+    data on the command line (``--dataloader.data_paths a,b`` and optionally
+    ``--dataloader.data_weights 0.7 0.3``) and downloads the tokenizer.
+
+    The global batch is 128 x 4096 = 512K tokens, so 5000 steps is about 2.6B
+    tokens (~Chinchilla for 130M). The learning rate is not tuned.
+    """
+    model_spec = model_registry("130m", seq_len=seq_len)
+    context_len = model_spec.max_context_length
+    return Trainer.Config(
+        loss=ChunkedLossWrapper.Config(
+            loss_fn=CrossEntropyLoss.Config(
+                global_vocab_size=decoder_vocab_size(model_spec),
+            ),
+        ),
+        hf_assets_path="./assets/hf/deepseek-v4-d1-tokenizer-digit-split",
+        metrics=MetricsProcessor.Config(log_freq=10),
+        model_spec=model_spec,
+        dataloader=MegatronDataLoader.Config(
+            # Placeholder: set with --dataloader.data_paths (comma-separated
+            # Megatron prefixes, tokenized with the tokenizer above).
+            data_paths=["SET_--dataloader.data_paths"],
+            sequence_length=context_len,
+            split="99,1,0",
+            data_cache_path="./outputs/megatron-data-cache",
+        ),
+        optimizer=mup_adamw_optimizer(model_spec, lr=2e-3),
+        lr_scheduler=LRSchedulersContainer.Config(
+            warmup_steps=500,
+            decay_ratio=0.2,
+            decay_type="linear",
+            min_lr_factor=0.0,
+        ),
+        training=TrainingConfig(
+            num_tokens_per_microbatch_per_dp_rank=16 * context_len,
+            num_tokens_per_train_step=128 * context_len,
+            max_context_length=context_len,
+            steps=5000,
+        ),
+        checkpoint=CheckpointManager.Config(
+            interval=500,
+            last_save_model_only=True,
+        ),
+    )
+
+
 def mup_adamw_optimizer(
     model_spec: ModelSpec,
     *,
