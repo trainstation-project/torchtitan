@@ -144,6 +144,7 @@ def _model_config(
     layers: list[GptTrainstationTransformerBlock.Config],
     mup: MuPConfig,
     initializer_range: float,
+    enable_weight_tying: bool = False,
 ) -> GptTrainstationModel.Config:
     return GptTrainstationModel.Config(
         dim=dim,
@@ -162,6 +163,7 @@ def _model_config(
         layers=layers,
         m_emb=mup.m_emb,
         m_width=mup.m_width,
+        enable_weight_tying=enable_weight_tying,
     )
 
 
@@ -315,8 +317,8 @@ def _dense_130m(
 ) -> GptTrainstationModel.Config:
     """Dense 24-layer model, sized for the deepseek-v4-d1 tokenizer.
 
-    About 130M non-embedding parameters, plus 2 x 82.1M for the untied
-    embedding and LM head. The vocab is the tokenizer's 128,148 ids padded to a multiple
+    About 130M non-embedding parameters, plus 82.1M in the embedding, which
+    is tied to the LM head. The vocab is the tokenizer's 128,148 ids padded to a multiple
     of 128.
     """
     if moe_comm_backend != "standard" or non_blocking_capacity_factor is not None:
@@ -372,6 +374,8 @@ def _dense_130m(
         layers=layers,
         mup=_MUP_130M,
         initializer_range=initializer_range,
+        # As lm-engine's muP configs (tie_word_embeddings: true).
+        enable_weight_tying=True,
     )
 
 

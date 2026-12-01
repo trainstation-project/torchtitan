@@ -18,6 +18,7 @@ from torchtitan.models.gpt_trainstation import gpt_trainstation_configs
 from torchtitan.models.gpt_trainstation.config_registry import (
     dist_muon_optimizer,
     gpt_trainstation_debugmodel,
+    gpt_trainstation_130m,
     gpt_trainstation_debugmodel_megatron,
     mup_adamw_optimizer,
 )
@@ -344,11 +345,23 @@ def test_130m_size_and_forward() -> None:
     assert all(layer.moe is None for layer in config.layers)
     model = _build_for_cpu(config)
 
+    # The embedding is tied to the LM head, so it is counted once.
+    assert model.tok_embeddings.weight is model.lm_head.weight
     num_params = sum(p.numel() for p in model.parameters())
-    num_embedding = model.tok_embeddings.weight.numel() + model.lm_head.weight.numel()
+    num_embedding = model.tok_embeddings.weight.numel()
     assert 125e6 < num_params - num_embedding < 135e6
 
     tokens = torch.randint(0, config.vocab_size, (_SEQ_LEN,))
     logits = model(tokens, torch.arange(_SEQ_LEN), None)
     assert logits.shape == (_SEQ_LEN, config.vocab_size)
     assert torch.isfinite(logits).all()
+
+
+def test_130m_trainer_config_matches_lm_engine_mup() -> None:
+    config = gpt_trainstation_130m()
+    model = config.model_spec.model
+    assert model.enable_weight_tying
+    assert model.tok_embeddings.param_init["weight"].keywords["std"] == 0.1
+
+    scheduler = config.lr_scheduler
+    assert scheduler.tokens_per_step == config.training.num_tokens_per_train_step

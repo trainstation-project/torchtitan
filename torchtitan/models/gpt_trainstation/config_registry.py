@@ -19,6 +19,7 @@ from torchtitan.components.optimizer import (
     LRSchedulersContainer,
     OptimizersContainer,
     ParamGroupConfig,
+    PowerLRSchedulersContainer,
 )
 from torchtitan.config import ParallelismConfig, TrainingConfig
 from torchtitan.distributed.activation_checkpoint import SelectiveAC
@@ -113,17 +114,25 @@ def gpt_trainstation_debugmodel_megatron(
 
 
 def gpt_trainstation_130m(seq_len: int | None = None) -> Trainer.Config:
-    """Dense 24-layer, ~130M non-embedding params, muP AdamW on Megatron data.
+    """Dense 24-layer, ~130M non-embedding params, lm-engine's muP recipe.
 
     Launch with ``scripts/gpt_trainstation/pretrain_130m.sh``, which passes the
     data on the command line (``--dataloader.data_paths a,b`` and optionally
     ``--dataloader.data_weights 0.7 0.3``) and downloads the tokenizer.
 
     The global batch is 128 x 4096 = 512K tokens, so 5000 steps is about 2.6B
-    tokens (~Chinchilla for 130M). The learning rate is not tuned.
+    tokens (~Chinchilla for 130M).
     """
-    model_spec = model_registry("130m", seq_len=seq_len)
+    head_dim = 64
+    model_spec = model_registry(
+        "130m",
+        seq_len=seq_len,
+        initializer_range=0.1,
+        attention_multiplier=1 / head_dim,
+    )
     context_len = model_spec.max_context_length
+    global_batch_size = 128
+    num_tokens_per_train_step = global_batch_size * context_len
     return Trainer.Config(
         loss=ChunkedLossWrapper.Config(
             loss_fn=CrossEntropyLoss.Config(
@@ -141,17 +150,20 @@ def gpt_trainstation_130m(seq_len: int | None = None) -> Trainer.Config:
             split="99,1,0",
             data_cache_path="./outputs/megatron-data-cache",
         ),
-        optimizer=mup_adamw_optimizer(model_spec, lr=2e-3),
-        lr_scheduler=LRSchedulersContainer.Config(
-            warmup_steps=500,
+        optimizer=mup_adamw_optimizer(model_spec, lr=1e-2, eps=1e-10),
+        lr_scheduler=PowerLRSchedulersContainer.Config(
+            warmup_steps=250,
+            power_scale=512,
+            power_exponent=-0.51,
+            tokens_per_step=num_tokens_per_train_step,
             decay_ratio=0.2,
-            decay_type="linear",
-            min_lr_factor=0.0,
+            min_lr_factor=0.1,
         ),
         training=TrainingConfig(
             num_tokens_per_microbatch_per_dp_rank=16 * context_len,
-            num_tokens_per_train_step=128 * context_len,
+            num_tokens_per_train_step=num_tokens_per_train_step,
             max_context_length=context_len,
+            max_norm=1.0,
             steps=5000,
         ),
         checkpoint=CheckpointManager.Config(
@@ -166,6 +178,7 @@ def mup_adamw_optimizer(
     *,
     lr: float,
     weight_decay: float = 0.1,
+    eps: float = 1e-8,
 ) -> OptimizersContainer.Config:
     """AdamW with muP param groups, matching lm-engine's ``param-groups/mup.yml``.
 
@@ -181,7 +194,7 @@ def mup_adamw_optimizer(
         return {
             "lr": group_lr,
             "betas": (0.9, 0.95),
-            "eps": 1e-8,
+            "eps": eps,
             "weight_decay": group_weight_decay,
         }
 
