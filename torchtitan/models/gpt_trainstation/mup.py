@@ -47,9 +47,17 @@ class MuPTrainingConfig:
 
 
 def build_mup_dense(
-    flavor: str, *, seq_len: int | None, mup: MuPTrainingConfig
+    flavor: str,
+    *,
+    seq_len: int | None,
+    mup: MuPTrainingConfig,
+    vocab_size: int | None = None,
 ) -> tuple[ModelSpec, OptimizersContainer.Config]:
-    """Build a dense flavor's ModelSpec and muP AdamW config from ``mup``."""
+    """Build a dense flavor's ModelSpec and muP AdamW config from ``mup``.
+
+    ``vocab_size`` is passed to ``model_registry`` as is; ``None`` keeps the
+    flavor's default.
+    """
     model_spec = model_registry(
         flavor,
         seq_len=seq_len,
@@ -57,6 +65,7 @@ def build_mup_dense(
         mup_override=MuPConfig(
             m_width=mup.m_width, m_emb=mup.m_emb, m_residual=mup.m_residual
         ),
+        vocab_size=vocab_size,
     )
     optimizer = mup_adamw_optimizer(model_spec, lr=mup.lr, eps=_ADAMW_EPS)
     return model_spec, optimizer

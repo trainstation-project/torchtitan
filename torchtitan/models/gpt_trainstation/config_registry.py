@@ -135,14 +135,16 @@ def _dense_pretrain(
     ``--dataloader.data_weights 0.7 0.3``) and downloads the tokenizer.
 
     With ``mup``, returns a ``GptTrainstationTrainer.Config`` so the muP settings
-    can be overridden with ``--mup.<field>``; ``model_spec`` and ``optimizer``
-    must then come from ``build_mup_dense`` with the same ``mup``.
+    and vocab size can be overridden with ``--mup.<field>`` and
+    ``--vocab_size``; ``model_spec`` and ``optimizer`` must then come from
+    ``build_mup_dense`` with the same ``mup``.
     """
     context_len = model_spec.max_context_length
     if mup is None:
         config_cls, extra = Trainer.Config, {}
     else:
-        config_cls, extra = GptTrainstationTrainer.Config, {"mup": mup}
+        config_cls = GptTrainstationTrainer.Config
+        extra = {"mup": mup, "vocab_size": decoder_vocab_size(model_spec)}
     return config_cls(
         **extra,
         loss=ChunkedLossWrapper.Config(

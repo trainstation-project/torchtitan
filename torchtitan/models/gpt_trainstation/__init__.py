@@ -70,6 +70,9 @@ __all__ = [
 _NORM_INIT = {"weight": nn.init.ones_}
 _EPS = 1e-6
 
+# The deepseek-v4-d1 tokenizer's 128,148 ids padded to a multiple of 128.
+DENSE_VOCAB_SIZE = 128256
+
 
 @dataclass(kw_only=True, slots=True)
 class MuPConfig:
@@ -325,20 +328,19 @@ def _dense(
     head_dim: int,
     hidden_dim: int,
     mup: MuPConfig | None,
+    vocab_size: int = DENSE_VOCAB_SIZE,
 ) -> GptTrainstationModel.Config:
     """Dense model sized for the deepseek-v4-d1 tokenizer.
 
     ``mup=None`` builds a standard-parametrization model (no muP multipliers,
-    lm-engine's "normal" init). The embedding is tied to the LM head. The vocab
-    is the tokenizer's 128,148 ids padded to a multiple of 128.
+    lm-engine's "normal" init). The embedding is tied to the LM head. The
+    default vocab is the tokenizer's 128,148 ids padded to a multiple of 128.
     """
     if moe_comm_backend != "standard" or non_blocking_capacity_factor is not None:
         raise ValueError(
             "Dense flavors have no MoE layers; moe_comm_backend and "
             "non_blocking_capacity_factor do not apply."
         )
-    vocab_size = 128256
-
     inner_attention = get_attention_config(attn_backend)
     rope = CosSinRoPE.Config(dim=head_dim, max_context_length=seq_len, theta=1000000.0)
     hidden_init, out_proj_init = _mup_inits(
@@ -445,12 +447,15 @@ def model_registry(
     initializer_range: float = 0.02,
     attention_multiplier: float | None = None,
     mup_override: MuPConfig | None = None,
+    vocab_size: int | None = None,
     converters: list[ModelConfigConverter.Config] | None = None,
 ) -> ModelSpec:
     """Build a flavor's ModelSpec.
 
     ``mup_override`` replaces a dense flavor's built-in muP multipliers; ``None``
     keeps the flavor's own (which is no muP for ``2b`` and ``7b``).
+    ``vocab_size`` replaces a dense flavor's vocab size, used as given (no
+    padding); ``None`` keeps ``DENSE_VOCAB_SIZE``.
     """
     get_config, max_context_len = gpt_trainstation_configs[flavor]
     context_len = seq_len or max_context_len
@@ -459,11 +464,13 @@ def model_registry(
             f"Requested seq_len {context_len} exceeds max context length "
             f"{max_context_len} for flavor {flavor}"
         )
-    mup_kwargs = {}
+    dense_overrides = {}
     if mup_override is not None:
-        if flavor == "debugmodel":
-            raise ValueError("mup_override applies only to the dense flavors.")
-        mup_kwargs["mup"] = mup_override
+        dense_overrides["mup"] = mup_override
+    if vocab_size is not None:
+        dense_overrides["vocab_size"] = vocab_size
+    if dense_overrides and flavor == "debugmodel":
+        raise ValueError("mup_override and vocab_size apply only to the dense flavors.")
     config = get_config(
         attn_backend=attn_backend,
         moe_comm_backend=moe_comm_backend,
@@ -471,7 +478,7 @@ def model_registry(
         seq_len=context_len,
         initializer_range=initializer_range,
         attention_multiplier=attention_multiplier,
-        **mup_kwargs,
+        **dense_overrides,
     )
     if converters is not None:
         validate_converter_compatibility(converters)

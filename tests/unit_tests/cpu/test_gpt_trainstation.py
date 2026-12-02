@@ -30,8 +30,23 @@ from torchtitan.trainer import Trainer
 _SEQ_LEN = 64
 
 
-class _StopInit(Exception):
-    pass
+def _fake_trainer_init(tokenizer_vocab_size: int):
+    """Stand-in for Trainer.__init__ that only builds a tokenizer stub."""
+
+    class _Tokenizer:
+        def get_vocab_size(self) -> int:
+            return tokenizer_vocab_size
+
+    def init(self, config):
+        self.tokenizer = _Tokenizer()
+
+    return init
+
+
+def _parse_130m(*extra: str):
+    return ConfigManager().parse_args(
+        ["--module", "gpt_trainstation", "--config", "gpt_trainstation_130m", *extra]
+    )
 
 
 class _CausalAttention(nn.Module):
@@ -376,26 +391,18 @@ def test_130m_trainer_config_matches_lm_engine_mup() -> None:
 
 
 def test_130m_mup_cli_overrides_rebuild_model_and_optimizer(monkeypatch) -> None:
-    config = ConfigManager().parse_args(
-        [
-            "--module", "gpt_trainstation",
-            "--config", "gpt_trainstation_130m",
-            "--mup.m_width", "4",
-            "--mup.m_emb", "None",
-            "--mup.m_residual", "0.5",
-            "--mup.attention_multiplier", "0.02",
-            "--mup.lr", "5e-3",
-        ]
+    config = _parse_130m(
+        "--mup.m_width", "4",
+        "--mup.m_emb", "None",
+        "--mup.m_residual", "0.5",
+        "--mup.attention_multiplier", "0.02",
+        "--mup.lr", "5e-3",
     )  # fmt: skip
     assert isinstance(config, GptTrainstationTrainer.Config)
 
-    # Stop at Trainer.__init__: only the rebuild before it is under test.
-    def stop(self, config):
-        raise _StopInit
-
-    monkeypatch.setattr(Trainer, "__init__", stop)
-    with pytest.raises(_StopInit):
-        GptTrainstationTrainer(config)
+    # Only the rebuild before Trainer.__init__ is under test.
+    monkeypatch.setattr(Trainer, "__init__", _fake_trainer_init(128148))
+    GptTrainstationTrainer(config)
 
     model = config.model_spec.model
     layer = model.layers[0]
@@ -409,6 +416,28 @@ def test_130m_mup_cli_overrides_rebuild_model_and_optimizer(monkeypatch) -> None
     kwargs = [g.optimizer_kwargs for g in config.optimizer.param_groups]
     assert [k["lr"] for k in kwargs] == pytest.approx([5e-3, 5e-3, 5e-3 / 4])
     assert all(k["eps"] == 1e-10 for k in kwargs)
+    # No --vocab_size: the dense default, already a multiple of 128.
+    assert model.vocab_size == 128256
+
+
+def test_130m_vocab_size_cli_pads_and_rebuilds(monkeypatch) -> None:
+    config = _parse_130m("--vocab_size", "100000")
+    monkeypatch.setattr(Trainer, "__init__", _fake_trainer_init(99000))
+    GptTrainstationTrainer(config)
+
+    padded = 100096  # next multiple of 128
+    model = config.model_spec.model
+    assert model.vocab_size == padded
+    assert model.tok_embeddings.num_embeddings == padded
+    assert model.lm_head.out_features == padded
+    assert config.loss.loss_fn.global_vocab_size == padded
+
+
+def test_130m_vocab_size_smaller_than_tokenizer_raises(monkeypatch) -> None:
+    config = _parse_130m("--vocab_size", "1000")
+    monkeypatch.setattr(Trainer, "__init__", _fake_trainer_init(128148))
+    with pytest.raises(ValueError, match="smaller than the tokenizer"):
+        GptTrainstationTrainer(config)
 
 
 def test_2b_size_and_standard_parametrization(monkeypatch) -> None:
