@@ -4,7 +4,6 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-from dataclasses import replace
 from typing import cast
 
 from torch.distributed.tensor import Shard
@@ -36,9 +35,9 @@ from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.protocols.model_spec import ModelSpec
 from torchtitan.trainer import Trainer
 
-from . import _DEBUG_MUP, model_registry, MuPConfig
+from . import _DEBUG_MUP, model_registry
 from .model import GptTrainstationModel
-from .mup import build_mup_dense, mup_adamw_optimizer
+from .mup import build_mup_dense, mup_adamw_optimizer, MuPTrainingConfig
 from .trainer import GptTrainstationTrainer
 
 
@@ -127,7 +126,7 @@ def _dense_pretrain(
     lr_scheduler: LRSchedulersContainer.Config,
     microbatch_size: int,
     steps: int,
-    mup: MuPConfig | None = None,
+    mup: MuPTrainingConfig | None = None,
 ) -> Trainer.Config:
     """Pretrain a dense flavor on Megatron data.
 
@@ -182,12 +181,18 @@ def gpt_trainstation_130m(seq_len: int | None = None) -> Trainer.Config:
     """Dense 24-layer, ~130M non-embedding params, lm-engine's muP recipe.
 
     5000 steps of 512K tokens is about 2.6B tokens (~Chinchilla for 130M).
-    Override the muP multipliers on the CLI with ``--mup.m_width``,
-    ``--mup.m_emb`` and ``--mup.m_residual``.
+    Override the muP settings on the CLI with ``--mup.m_width``,
+    ``--mup.m_emb``, ``--mup.m_residual``, ``--mup.attention_multiplier`` and
+    ``--mup.lr``.
     """
-    # Placeholder multipliers, meant to be overridden with --mup.*. Copied
-    # because the CLI writes into this config.
-    mup = replace(_DEBUG_MUP)
+    # Placeholder multipliers, meant to be overridden with --mup.*.
+    mup = MuPTrainingConfig(
+        m_width=_DEBUG_MUP.m_width,
+        m_emb=_DEBUG_MUP.m_emb,
+        m_residual=_DEBUG_MUP.m_residual,
+        attention_multiplier=None,
+        lr=1e-2,
+    )
     model_spec, optimizer = build_mup_dense("130m", seq_len=seq_len, mup=mup)
     return _dense_pretrain(
         model_spec,

@@ -8,19 +8,17 @@ from dataclasses import dataclass, replace
 
 from torchtitan.trainer import Trainer
 
-from . import MuPConfig
-from .mup import build_mup_dense
+from .mup import build_mup_dense, MuPTrainingConfig
 
 
 class GptTrainstationTrainer(Trainer):
-    """Trainer for a dense muP flavor whose multipliers come from ``--mup.*``."""
+    """Trainer for a dense muP flavor whose muP settings come from ``--mup.*``."""
 
     @dataclass(kw_only=True, slots=True)
     class Config(Trainer.Config):
-        mup: MuPConfig
-        """muP multipliers (``--mup.m_width``, ``--mup.m_emb``,
-        ``--mup.m_residual``). The model and the optimizer's param groups are
-        rebuilt from these, so CLI overrides take effect."""
+        mup: MuPTrainingConfig
+        """muP settings. The model and the optimizer's param groups are rebuilt
+        from these, so ``--mup.<field>`` on the CLI takes effect."""
 
     def __init__(self, config: Config):
         # The config registry built model_spec and the optimizer from its own muP

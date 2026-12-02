@@ -4,8 +4,9 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""The model and muP optimizer of a dense muP flavor, built from its multipliers."""
+"""muP settings for the dense flavors, and the matching model and optimizer."""
 
+from dataclasses import dataclass
 from typing import cast
 
 from torchtitan.components.optimizer import OptimizersContainer, ParamGroupConfig
@@ -14,39 +15,50 @@ from torchtitan.protocols.model_spec import ModelSpec
 from . import model_registry, MuPConfig
 from .model import GptTrainstationModel
 
-# Per-flavor settings that stay fixed while the muP multipliers are swept.
-_MUP_RECIPES = {
-    "130m": {
-        "initializer_range": 0.1,
-        "attention_multiplier": 1 / 64,
-        "lr": 1e-2,
-        "eps": 1e-10,
-    },
-}
+_ADAMW_EPS = 1e-10
+
+
+@dataclass(kw_only=True, slots=True)
+class MuPTrainingConfig:
+    """muP settings for a dense flavor, set on the CLI as ``--mup.<field>``.
+
+    ``build_mup_dense`` turns these into both the model and the muP AdamW param
+    groups, so the two always agree on ``m_width``. The init std is
+    ``model_registry``'s default and AdamW eps is fixed.
+    """
+
+    m_width: float
+    """Width multiplier (``dim / base_dim``). Logits scale by ``1 / m_width``;
+    hidden matrices init with std ``initializer_range / sqrt(m_width)`` and train
+    at ``lr / m_width``."""
+
+    m_emb: float | None
+    """Token embedding multiplier. ``None`` disables it."""
+
+    m_residual: float | None
+    """Residual branch multiplier. ``None`` disables it."""
+
+    attention_multiplier: float | None
+    """Attention logit scale. ``None`` uses the attention default."""
+
+    lr: float
+    """Base AdamW lr: norms, biases, embedding and LM head train at ``lr``,
+    hidden matrices at ``lr / m_width``."""
 
 
 def build_mup_dense(
-    flavor: str, *, seq_len: int | None, mup: MuPConfig
+    flavor: str, *, seq_len: int | None, mup: MuPTrainingConfig
 ) -> tuple[ModelSpec, OptimizersContainer.Config]:
-    """Build a dense flavor's ModelSpec and muP AdamW config.
-
-    ``mup`` sets the multipliers; init std, attention multiplier, lr and eps
-    are fixed per flavor. Building both here keeps the model and the
-    optimizer's ``lr / m_width`` group in agreement.
-    """
-    if flavor not in _MUP_RECIPES:
-        raise ValueError(
-            f"No muP recipe for flavor {flavor!r}; have {sorted(_MUP_RECIPES)}."
-        )
-    recipe = _MUP_RECIPES[flavor]
+    """Build a dense flavor's ModelSpec and muP AdamW config from ``mup``."""
     model_spec = model_registry(
         flavor,
         seq_len=seq_len,
-        initializer_range=recipe["initializer_range"],
-        attention_multiplier=recipe["attention_multiplier"],
-        mup_override=mup,
+        attention_multiplier=mup.attention_multiplier,
+        mup_override=MuPConfig(
+            m_width=mup.m_width, m_emb=mup.m_emb, m_residual=mup.m_residual
+        ),
     )
-    optimizer = mup_adamw_optimizer(model_spec, lr=recipe["lr"], eps=recipe["eps"])
+    optimizer = mup_adamw_optimizer(model_spec, lr=mup.lr, eps=_ADAMW_EPS)
     return model_spec, optimizer
 
 

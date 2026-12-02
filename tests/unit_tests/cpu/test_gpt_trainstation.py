@@ -369,7 +369,7 @@ def test_130m_trainer_config_matches_lm_engine_mup() -> None:
     config = gpt_trainstation_130m()
     model = config.model_spec.model
     assert model.enable_weight_tying
-    assert model.tok_embeddings.param_init["weight"].keywords["std"] == 0.1
+    assert model.tok_embeddings.param_init["weight"].keywords["std"] == 0.02
 
     scheduler = config.lr_scheduler
     assert scheduler.tokens_per_step == config.training.num_tokens_per_train_step
@@ -383,6 +383,8 @@ def test_130m_mup_cli_overrides_rebuild_model_and_optimizer(monkeypatch) -> None
             "--mup.m_width", "4",
             "--mup.m_emb", "None",
             "--mup.m_residual", "0.5",
+            "--mup.attention_multiplier", "0.02",
+            "--mup.lr", "5e-3",
         ]
     )  # fmt: skip
     assert isinstance(config, GptTrainstationTrainer.Config)
@@ -399,13 +401,13 @@ def test_130m_mup_cli_overrides_rebuild_model_and_optimizer(monkeypatch) -> None
     layer = model.layers[0]
     assert (model.m_width, model.m_emb) == (4.0, None)
     assert layer.m_residual == 0.5
-    # Fixed by the 130m recipe; m_width still feeds the hidden init and lr.
-    assert layer.attention.attention_multiplier == 1 / 64
-    assert model.tok_embeddings.param_init["weight"].keywords["std"] == 0.1
+    assert layer.attention.attention_multiplier == 0.02
+    # Registry default init std; m_width still divides the hidden init and lr.
+    assert model.tok_embeddings.param_init["weight"].keywords["std"] == 0.02
     wo_std = layer.attention.wo.param_init["weight"].keywords["std"]
-    assert wo_std == pytest.approx(0.1 / 2 / (2 * len(model.layers)) ** 0.5)
+    assert wo_std == pytest.approx(0.02 / 2 / (2 * len(model.layers)) ** 0.5)
     kwargs = [g.optimizer_kwargs for g in config.optimizer.param_groups]
-    assert [k["lr"] for k in kwargs] == pytest.approx([1e-2, 1e-2, 1e-2 / 4])
+    assert [k["lr"] for k in kwargs] == pytest.approx([5e-3, 5e-3, 5e-3 / 4])
     assert all(k["eps"] == 1e-10 for k in kwargs)
 
 
