@@ -410,10 +410,23 @@ _dense_2b = partial(
 )
 
 
+_dense_7b = partial(
+    _dense,
+    dim=4096,
+    n_layers=40,
+    n_heads=32,
+    n_kv_heads=8,
+    head_dim=128,
+    hidden_dim=11008,
+    mup=None,
+)
+
+
 gpt_trainstation_configs = {
     "debugmodel": (_debugmodel, 4096),
     "130m": (_dense_130m, 4096),
     "2b": (_dense_2b, 4096),
+    "7b": (_dense_7b, 4096),
 }
 
 
