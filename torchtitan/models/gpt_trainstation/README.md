@@ -17,13 +17,19 @@ The `130m` flavor is a dense 24-layer model for real training runs: dim 640,
 10 query / 5 KV heads of dim 64, SwiGLU hidden 2176, and a 128,256-token vocab
 for the `trainstation-project/deepseek-v4-d1-tokenizer-digit-split` tokenizer.
 It has 129.8M non-embedding parameters plus 82.1M in the embedding, which is
-tied to the LM head (211.9M total).
+tied to the LM head (211.9M total). It follows lm-engine's muP recipe.
 
-Launch it with the data passed on the command line:
+The `2b` flavor is a dense 32-layer model with the same tokenizer: dim 2560,
+20 query / 5 KV heads of dim 128, SwiGLU hidden 6912. It has 2.22B
+non-embedding parameters plus a 328.3M tied embedding (2.55B total). It uses
+standard parametrization (no muP): normal init with std 0.02 and plain AdamW.
+
+Launch either with the data passed on the command line (`CONFIG` defaults to
+`gpt_trainstation_130m`; set `CONFIG=gpt_trainstation_2b` for the 2b run):
 
 ```bash
 DATA_PATHS=/data/shard_00000,/data/shard_00001 DATA_WEIGHTS="0.6 0.4" \
-  scripts/gpt_trainstation/pretrain_130m.sh --training.steps 5000
+  scripts/gpt_trainstation/pretrain.sh --training.steps 5000
 ```
 
 The script downloads the tokenizer if needed, puts `ninja` on `PATH`, and calls

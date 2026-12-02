@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Pretrain the dense gpt_trainstation 130m model on Megatron .bin/.idx data.
+# Pretrain a dense gpt_trainstation model (130m or 2b) on Megatron .bin/.idx data.
 #
 # Usage (from anywhere):
 #   DATA_PATHS=/data/shard_00000,/data/shard_00001 \
-#     scripts/gpt_trainstation/pretrain_130m.sh [extra trainer args]
+#     scripts/gpt_trainstation/pretrain.sh [extra trainer args]
 #
 # Environment:
 #   DATA_PATHS       (required) comma-separated Megatron prefixes (no .bin/.idx),
@@ -11,6 +11,7 @@
 #   DATA_WEIGHTS     optional space-separated sampling weight per prefix, e.g. "0.7 0.3";
 #                    unset concatenates the prefixes in proportion to their size
 #   DATA_CACHE_PATH  where the sample index is cached (default ./outputs/megatron-data-cache)
+#   CONFIG           trainer config (default gpt_trainstation_130m; or gpt_trainstation_2b)
 #   NGPU, LOG_RANK   forwarded to run_train.sh (defaults 8 and 0)
 #
 # Extra args go to the trainer, e.g. --training.steps 10000 --dump_folder ./outputs/130m
@@ -47,5 +48,5 @@ if [[ -n "${DATA_CACHE_PATH:-}" ]]; then
     DATA_ARGS+=(--dataloader.data_cache_path "${DATA_CACHE_PATH}")
 fi
 
-MODULE=gpt_trainstation CONFIG=gpt_trainstation_130m \
+MODULE=gpt_trainstation CONFIG="${CONFIG:-gpt_trainstation_130m}" \
     exec ./run_train.sh "${DATA_ARGS[@]}" "$@"

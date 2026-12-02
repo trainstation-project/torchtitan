@@ -17,8 +17,9 @@ from torchtitan.models.common.aux_loss import AuxLoss
 from torchtitan.models.gpt_trainstation import gpt_trainstation_configs
 from torchtitan.models.gpt_trainstation.config_registry import (
     dist_muon_optimizer,
-    gpt_trainstation_debugmodel,
     gpt_trainstation_130m,
+    gpt_trainstation_2b,
+    gpt_trainstation_debugmodel,
     gpt_trainstation_debugmodel_megatron,
     mup_adamw_optimizer,
 )
@@ -365,3 +366,23 @@ def test_130m_trainer_config_matches_lm_engine_mup() -> None:
 
     scheduler = config.lr_scheduler
     assert scheduler.tokens_per_step == config.training.num_tokens_per_train_step
+
+
+def test_2b_size_and_standard_parametrization() -> None:
+    config = gpt_trainstation_2b().model_spec.model
+    assert len(config.layers) == 32
+    assert config.m_width is None and config.m_emb is None
+    layer = config.layers[0]
+    assert layer.moe is None and layer.m_residual is None
+    assert layer.attention.n_heads == 20 and layer.attention.n_kv_heads == 5
+    # Normal init: std 0.02, divided by sqrt(2 * 32) for out projections.
+    assert config.tok_embeddings.param_init["weight"].keywords["std"] == 0.02
+    assert layer.attention.wo.param_init["weight"].keywords["std"] == 0.02 / 8
+    assert layer.feed_forward.w2.param_init["weight"].keywords["std"] == 0.02 / 8
+
+    with torch.device("meta"):
+        model = config.build()
+    assert model.tok_embeddings.weight is model.lm_head.weight
+    num_params = sum(p.numel() for p in model.parameters())
+    num_embedding = model.tok_embeddings.weight.numel()
+    assert 2.2e9 < num_params - num_embedding < 2.25e9

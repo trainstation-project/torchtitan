@@ -17,6 +17,8 @@ a 2-stage split sees every FFN type:
     layer % 4 == 3: dense MLP
 
 ``130m`` is a dense 24-layer model with about 130M non-embedding parameters.
+``2b`` is a dense 32-layer model with about 2.2B non-embedding parameters,
+without muP.
 """
 
 import math
@@ -122,17 +124,20 @@ def _experts_init(
 
 
 def _mup_inits(
-    *, initializer_range: float, mup: MuPConfig, n_layers: int
+    *, initializer_range: float, mup: MuPConfig | None, n_layers: int
 ) -> tuple[dict[str, Callable], dict[str, Callable]]:
-    """lm-engine "mup" init (plain normal, not truncated).
+    """lm-engine "mup" init, or its "normal" init when ``mup`` is None.
 
-    Returns ``(hidden_init, out_proj_init)``: hidden matrices use std
-    ``initializer_range / sqrt(m_width)``, and output projections (attention wo,
-    FFN and expert down projections) additionally divide by
+    Both are plain normal (not truncated). Returns ``(hidden_init,
+    out_proj_init)``: hidden matrices use std ``initializer_range /
+    sqrt(m_width)`` (``initializer_range`` without muP), and output projections
+    (attention wo, FFN and expert down projections) additionally divide by
     ``sqrt(2 * n_layers)``. The embedding and LM head use std
     ``initializer_range`` (see ``_model_config``).
     """
-    hidden_std = initializer_range / math.sqrt(mup.m_width)
+    hidden_std = initializer_range
+    if mup is not None:
+        hidden_std /= math.sqrt(mup.m_width)
     out_proj_std = hidden_std / math.sqrt(2 * n_layers)
     return _normal_init(hidden_std), _normal_init(out_proj_std)
 
@@ -142,7 +147,7 @@ def _model_config(
     dim: int,
     vocab_size: int,
     layers: list[GptTrainstationTransformerBlock.Config],
-    mup: MuPConfig,
+    mup: MuPConfig | None,
     initializer_range: float,
     enable_weight_tying: bool = False,
 ) -> GptTrainstationModel.Config:
@@ -161,8 +166,8 @@ def _model_config(
             param_init=_normal_init(initializer_range),
         ),
         layers=layers,
-        m_emb=mup.m_emb,
-        m_width=mup.m_width,
+        m_emb=mup.m_emb if mup is not None else None,
+        m_width=mup.m_width if mup is not None else None,
         enable_weight_tying=enable_weight_tying,
     )
 
@@ -306,7 +311,7 @@ def _debugmodel(
     )
 
 
-def _dense_130m(
+def _dense(
     attn_backend: str,
     moe_comm_backend: str = "standard",
     non_blocking_capacity_factor: float | None = None,
@@ -314,30 +319,31 @@ def _dense_130m(
     seq_len: int,
     initializer_range: float,
     attention_multiplier: float | None,
+    dim: int,
+    n_layers: int,
+    n_heads: int,
+    n_kv_heads: int,
+    head_dim: int,
+    hidden_dim: int,
+    mup: MuPConfig | None,
 ) -> GptTrainstationModel.Config:
-    """Dense 24-layer model, sized for the deepseek-v4-d1 tokenizer.
+    """Dense model sized for the deepseek-v4-d1 tokenizer.
 
-    About 130M non-embedding parameters, plus 82.1M in the embedding, which
-    is tied to the LM head. The vocab is the tokenizer's 128,148 ids padded to a multiple
-    of 128.
+    ``mup=None`` builds a standard-parametrization model (no muP multipliers,
+    lm-engine's "normal" init). The embedding is tied to the LM head. The vocab
+    is the tokenizer's 128,148 ids padded to a multiple of 128.
     """
     if moe_comm_backend != "standard" or non_blocking_capacity_factor is not None:
         raise ValueError(
-            "The 130m flavor has no MoE layers; moe_comm_backend and "
+            "Dense flavors have no MoE layers; moe_comm_backend and "
             "non_blocking_capacity_factor do not apply."
         )
-    dim = 640
-    n_layers = 24
     vocab_size = 128256
-    n_heads = 10
-    n_kv_heads = 5
-    head_dim = 64
-    hidden_dim = 2176
 
     inner_attention = get_attention_config(attn_backend)
     rope = CosSinRoPE.Config(dim=head_dim, max_context_length=seq_len, theta=1000000.0)
     hidden_init, out_proj_init = _mup_inits(
-        initializer_range=initializer_range, mup=_MUP_130M, n_layers=n_layers
+        initializer_range=initializer_range, mup=mup, n_layers=n_layers
     )
 
     layers = [
@@ -363,7 +369,7 @@ def _dense_130m(
                 out_proj_init=out_proj_init,
             ),
             moe=None,
-            m_residual=_MUP_130M.m_residual,
+            m_residual=mup.m_residual if mup is not None else None,
         )
         for _ in range(n_layers)
     ]
@@ -372,16 +378,42 @@ def _dense_130m(
         dim=dim,
         vocab_size=vocab_size,
         layers=layers,
-        mup=_MUP_130M,
+        mup=mup,
         initializer_range=initializer_range,
-        # As lm-engine's muP configs (tie_word_embeddings: true).
         enable_weight_tying=True,
     )
+
+
+# 24 layers: 129.8M non-embedding params plus an 82.1M tied embedding.
+_dense_130m = partial(
+    _dense,
+    dim=640,
+    n_layers=24,
+    n_heads=10,
+    n_kv_heads=5,
+    head_dim=64,
+    hidden_dim=2176,
+    mup=_MUP_130M,
+)
+
+# 32 layers: 2.22B non-embedding params plus a 328.3M tied embedding. Standard
+# parametrization (no muP).
+_dense_2b = partial(
+    _dense,
+    dim=2560,
+    n_layers=32,
+    n_heads=20,
+    n_kv_heads=5,
+    head_dim=128,
+    hidden_dim=6912,
+    mup=None,
+)
 
 
 gpt_trainstation_configs = {
     "debugmodel": (_debugmodel, 4096),
     "130m": (_dense_130m, 4096),
+    "2b": (_dense_2b, 4096),
 }
 
 

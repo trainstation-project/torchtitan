@@ -113,26 +113,25 @@ def gpt_trainstation_debugmodel_megatron(
     return config
 
 
-def gpt_trainstation_130m(seq_len: int | None = None) -> Trainer.Config:
-    """Dense 24-layer, ~130M non-embedding params, lm-engine's muP recipe.
+# 128 sequences per step (512K tokens at 4096), as lm-engine's 130m recipe.
+_GLOBAL_BATCH_SIZE = 128
 
-    Launch with ``scripts/gpt_trainstation/pretrain_130m.sh``, which passes the
-    data on the command line (``--dataloader.data_paths a,b`` and optionally
+
+def _dense_pretrain(
+    model_spec: ModelSpec,
+    *,
+    optimizer: OptimizersContainer.Config,
+    lr_scheduler: LRSchedulersContainer.Config,
+    microbatch_size: int,
+    steps: int,
+) -> Trainer.Config:
+    """Pretrain a dense flavor on Megatron data.
+
+    Launch with ``scripts/gpt_trainstation/pretrain.sh``, which passes the data
+    on the command line (``--dataloader.data_paths a,b`` and optionally
     ``--dataloader.data_weights 0.7 0.3``) and downloads the tokenizer.
-
-    The global batch is 128 x 4096 = 512K tokens, so 5000 steps is about 2.6B
-    tokens (~Chinchilla for 130M).
     """
-    head_dim = 64
-    model_spec = model_registry(
-        "130m",
-        seq_len=seq_len,
-        initializer_range=0.1,
-        attention_multiplier=1 / head_dim,
-    )
     context_len = model_spec.max_context_length
-    global_batch_size = 128
-    num_tokens_per_train_step = global_batch_size * context_len
     return Trainer.Config(
         loss=ChunkedLossWrapper.Config(
             loss_fn=CrossEntropyLoss.Config(
@@ -150,26 +149,90 @@ def gpt_trainstation_130m(seq_len: int | None = None) -> Trainer.Config:
             split="99,1,0",
             data_cache_path="./outputs/megatron-data-cache",
         ),
-        optimizer=mup_adamw_optimizer(model_spec, lr=1e-2, eps=1e-10),
-        lr_scheduler=PowerLRSchedulersContainer.Config(
-            warmup_steps=250,
-            power_scale=512,
-            power_exponent=-0.51,
-            tokens_per_step=num_tokens_per_train_step,
-            decay_ratio=0.2,
-            min_lr_factor=0.1,
-        ),
+        optimizer=optimizer,
+        lr_scheduler=lr_scheduler,
         training=TrainingConfig(
-            num_tokens_per_microbatch_per_dp_rank=16 * context_len,
-            num_tokens_per_train_step=num_tokens_per_train_step,
+            num_tokens_per_microbatch_per_dp_rank=microbatch_size * context_len,
+            num_tokens_per_train_step=_GLOBAL_BATCH_SIZE * context_len,
             max_context_length=context_len,
             max_norm=1.0,
-            steps=5000,
+            steps=steps,
         ),
         checkpoint=CheckpointManager.Config(
             interval=500,
             last_save_model_only=True,
         ),
+    )
+
+
+def gpt_trainstation_130m(seq_len: int | None = None) -> Trainer.Config:
+    """Dense 24-layer, ~130M non-embedding params, lm-engine's muP recipe.
+
+    5000 steps of 512K tokens is about 2.6B tokens (~Chinchilla for 130M).
+    """
+    head_dim = 64
+    model_spec = model_registry(
+        "130m",
+        seq_len=seq_len,
+        initializer_range=0.1,
+        attention_multiplier=1 / head_dim,
+    )
+    return _dense_pretrain(
+        model_spec,
+        optimizer=mup_adamw_optimizer(model_spec, lr=1e-2, eps=1e-10),
+        lr_scheduler=PowerLRSchedulersContainer.Config(
+            warmup_steps=250,
+            power_scale=4 * _GLOBAL_BATCH_SIZE,
+            power_exponent=-0.51,
+            tokens_per_step=_GLOBAL_BATCH_SIZE * model_spec.max_context_length,
+            decay_ratio=0.2,
+            min_lr_factor=0.1,
+        ),
+        microbatch_size=16,
+        steps=5000,
+    )
+
+
+def gpt_trainstation_2b(seq_len: int | None = None) -> Trainer.Config:
+    """Dense 32-layer, ~2.2B non-embedding params, standard parametrization.
+
+    No muP: normal init with std 0.02 and plain AdamW at 3e-4, with linear
+    warmup and a WSD-style linear decay over the last 20% of steps. 85000 steps
+    of 512K tokens is about 44.6B tokens (~Chinchilla for 2.2B).
+    """
+    model_spec = model_registry("2b", seq_len=seq_len, initializer_range=0.02)
+    return _dense_pretrain(
+        model_spec,
+        optimizer=adamw_optimizer(lr=3e-4, eps=1e-10),
+        lr_scheduler=LRSchedulersContainer.Config(
+            warmup_steps=2000,
+            decay_ratio=0.2,
+            decay_type="linear",
+            min_lr_factor=0.1,
+        ),
+        microbatch_size=4,
+        steps=85000,
+    )
+
+
+def adamw_optimizer(
+    *, lr: float, weight_decay: float = 0.1, eps: float = 1e-8
+) -> OptimizersContainer.Config:
+    """AdamW without muP: one ``lr``, no weight decay on norms and biases."""
+    kwargs = {"lr": lr, "betas": (0.9, 0.95), "eps": eps}
+    return OptimizersContainer.Config(
+        param_groups=[
+            ParamGroupConfig(
+                pattern=r"(?:norm\.weight|\.bias)$",
+                optimizer_name="AdamW",
+                optimizer_kwargs={**kwargs, "weight_decay": 0.0},
+            ),
+            ParamGroupConfig(
+                pattern=r".*",
+                optimizer_name="AdamW",
+                optimizer_kwargs={**kwargs, "weight_decay": weight_decay},
+            ),
+        ],
     )
 
 
