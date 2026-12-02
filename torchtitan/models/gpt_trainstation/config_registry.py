@@ -199,8 +199,13 @@ def gpt_trainstation_2b(seq_len: int | None = None) -> Trainer.Config:
     No muP: normal init with std 0.02 and plain AdamW at 3e-4, with linear
     warmup and a WSD-style linear decay over the last 20% of steps. 85000 steps
     of 512K tokens is about 44.6B tokens (~Chinchilla for 2.2B).
+
+    Attention runs FlashAttention 4 through FlexAttention's FLASH backend
+    (Hopper or Blackwell; needs the ``flash-attn-4`` package).
     """
-    model_spec = model_registry("2b", seq_len=seq_len, initializer_range=0.02)
+    model_spec = model_registry(
+        "2b", seq_len=seq_len, initializer_range=0.02, attn_backend="flex_flash"
+    )
     return _dense_pretrain(
         model_spec,
         optimizer=adamw_optimizer(lr=3e-4, eps=1e-10),

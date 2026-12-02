@@ -23,6 +23,8 @@ The `2b` flavor is a dense 32-layer model with the same tokenizer: dim 2560,
 20 query / 5 KV heads of dim 128, SwiGLU hidden 6912. It has 2.22B
 non-embedding parameters plus a 328.3M tied embedding (2.55B total). It uses
 standard parametrization (no muP): normal init with std 0.02 and plain AdamW.
+Its attention runs FlashAttention 4 (FlexAttention's FLASH backend), which needs
+a Hopper or Blackwell GPU and `pip install --pre flash-attn-4`.
 
 Launch either with the data passed on the command line (`CONFIG` defaults to
 `gpt_trainstation_130m`; set `CONFIG=gpt_trainstation_2b` for the 2b run):

@@ -368,8 +368,14 @@ def test_130m_trainer_config_matches_lm_engine_mup() -> None:
     assert scheduler.tokens_per_step == config.training.num_tokens_per_train_step
 
 
-def test_2b_size_and_standard_parametrization() -> None:
+def test_2b_size_and_standard_parametrization(monkeypatch) -> None:
+    # flex_flash (FA4) checks for a Hopper or Blackwell GPU at config time.
+    monkeypatch.setattr(
+        "torchtitan.tools.utils.has_cuda_capability", lambda major, minor: True
+    )
     config = gpt_trainstation_2b().model_spec.model
+    inner_attention = config.layers[0].attention.inner_attention
+    assert inner_attention.kernel_options == {"BACKEND": "FLASH"}
     assert len(config.layers) == 32
     assert config.m_width is None and config.m_emb is None
     layer = config.layers[0]
