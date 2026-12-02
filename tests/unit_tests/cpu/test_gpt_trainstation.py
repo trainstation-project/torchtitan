@@ -11,6 +11,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torchtitan.components.tokenizer import HuggingFaceTokenizer
+from torchtitan.config import ConfigManager
 
 from torchtitan.models.common.attention import GQAttention
 from torchtitan.models.common.aux_loss import AuxLoss
@@ -23,8 +24,14 @@ from torchtitan.models.gpt_trainstation.config_registry import (
     gpt_trainstation_debugmodel_megatron,
     mup_adamw_optimizer,
 )
+from torchtitan.models.gpt_trainstation.trainer import GptTrainstationTrainer
+from torchtitan.trainer import Trainer
 
 _SEQ_LEN = 64
+
+
+class _StopInit(Exception):
+    pass
 
 
 class _CausalAttention(nn.Module):
@@ -366,6 +373,40 @@ def test_130m_trainer_config_matches_lm_engine_mup() -> None:
 
     scheduler = config.lr_scheduler
     assert scheduler.tokens_per_step == config.training.num_tokens_per_train_step
+
+
+def test_130m_mup_cli_overrides_rebuild_model_and_optimizer(monkeypatch) -> None:
+    config = ConfigManager().parse_args(
+        [
+            "--module", "gpt_trainstation",
+            "--config", "gpt_trainstation_130m",
+            "--mup.m_width", "4",
+            "--mup.m_emb", "None",
+            "--mup.m_residual", "0.5",
+        ]
+    )  # fmt: skip
+    assert isinstance(config, GptTrainstationTrainer.Config)
+
+    # Stop at Trainer.__init__: only the rebuild before it is under test.
+    def stop(self, config):
+        raise _StopInit
+
+    monkeypatch.setattr(Trainer, "__init__", stop)
+    with pytest.raises(_StopInit):
+        GptTrainstationTrainer(config)
+
+    model = config.model_spec.model
+    layer = model.layers[0]
+    assert (model.m_width, model.m_emb) == (4.0, None)
+    assert layer.m_residual == 0.5
+    # Fixed by the 130m recipe; m_width still feeds the hidden init and lr.
+    assert layer.attention.attention_multiplier == 1 / 64
+    assert model.tok_embeddings.param_init["weight"].keywords["std"] == 0.1
+    wo_std = layer.attention.wo.param_init["weight"].keywords["std"]
+    assert wo_std == pytest.approx(0.1 / 2 / (2 * len(model.layers)) ** 0.5)
+    kwargs = [g.optimizer_kwargs for g in config.optimizer.param_groups]
+    assert [k["lr"] for k in kwargs] == pytest.approx([1e-2, 1e-2, 1e-2 / 4])
+    assert all(k["eps"] == 1e-10 for k in kwargs)
 
 
 def test_2b_size_and_standard_parametrization(monkeypatch) -> None:

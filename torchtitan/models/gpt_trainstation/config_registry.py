@@ -4,6 +4,7 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
+from dataclasses import replace
 from typing import cast
 
 from torch.distributed.tensor import Shard
@@ -35,8 +36,10 @@ from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.protocols.model_spec import ModelSpec
 from torchtitan.trainer import Trainer
 
-from . import model_registry
+from . import _DEBUG_MUP, model_registry, MuPConfig
 from .model import GptTrainstationModel
+from .mup import build_mup_dense, mup_adamw_optimizer
+from .trainer import GptTrainstationTrainer
 
 
 def gpt_trainstation_debugmodel(
@@ -124,15 +127,25 @@ def _dense_pretrain(
     lr_scheduler: LRSchedulersContainer.Config,
     microbatch_size: int,
     steps: int,
+    mup: MuPConfig | None = None,
 ) -> Trainer.Config:
     """Pretrain a dense flavor on Megatron data.
 
     Launch with ``scripts/gpt_trainstation/pretrain.sh``, which passes the data
     on the command line (``--dataloader.data_paths a,b`` and optionally
     ``--dataloader.data_weights 0.7 0.3``) and downloads the tokenizer.
+
+    With ``mup``, returns a ``GptTrainstationTrainer.Config`` so the muP settings
+    can be overridden with ``--mup.<field>``; ``model_spec`` and ``optimizer``
+    must then come from ``build_mup_dense`` with the same ``mup``.
     """
     context_len = model_spec.max_context_length
-    return Trainer.Config(
+    if mup is None:
+        config_cls, extra = Trainer.Config, {}
+    else:
+        config_cls, extra = GptTrainstationTrainer.Config, {"mup": mup}
+    return config_cls(
+        **extra,
         loss=ChunkedLossWrapper.Config(
             loss_fn=CrossEntropyLoss.Config(
                 global_vocab_size=decoder_vocab_size(model_spec),
@@ -169,17 +182,17 @@ def gpt_trainstation_130m(seq_len: int | None = None) -> Trainer.Config:
     """Dense 24-layer, ~130M non-embedding params, lm-engine's muP recipe.
 
     5000 steps of 512K tokens is about 2.6B tokens (~Chinchilla for 130M).
+    Override the muP multipliers on the CLI with ``--mup.m_width``,
+    ``--mup.m_emb`` and ``--mup.m_residual``.
     """
-    head_dim = 64
-    model_spec = model_registry(
-        "130m",
-        seq_len=seq_len,
-        initializer_range=0.1,
-        attention_multiplier=1 / head_dim,
-    )
+    # Placeholder multipliers, meant to be overridden with --mup.*. Copied
+    # because the CLI writes into this config.
+    mup = replace(_DEBUG_MUP)
+    model_spec, optimizer = build_mup_dense("130m", seq_len=seq_len, mup=mup)
     return _dense_pretrain(
         model_spec,
-        optimizer=mup_adamw_optimizer(model_spec, lr=1e-2, eps=1e-10),
+        mup=mup,
+        optimizer=optimizer,
         lr_scheduler=PowerLRSchedulersContainer.Config(
             warmup_steps=250,
             power_scale=4 * _GLOBAL_BATCH_SIZE,
@@ -263,54 +276,6 @@ def adamw_optimizer(
                 pattern=r".*",
                 optimizer_name="AdamW",
                 optimizer_kwargs={**kwargs, "weight_decay": weight_decay},
-            ),
-        ],
-    )
-
-
-def mup_adamw_optimizer(
-    model_spec: ModelSpec,
-    *,
-    lr: float,
-    weight_decay: float = 0.1,
-    eps: float = 1e-8,
-) -> OptimizersContainer.Config:
-    """AdamW with muP param groups, matching lm-engine's ``param-groups/mup.yml``.
-
-    - Norm weights and biases: ``lr``, no weight decay.
-    - Token embedding and LM head: ``lr``.
-    - Everything else (hidden matrices): ``lr / m_width``.
-    """
-    model_config = cast(GptTrainstationModel.Config, model_spec.model)
-    if model_config.m_width is None:
-        raise ValueError("mup_adamw_optimizer requires a model built with muP.")
-
-    def adamw(group_lr: float, group_weight_decay: float) -> dict:
-        return {
-            "lr": group_lr,
-            "betas": (0.9, 0.95),
-            "eps": eps,
-            "weight_decay": group_weight_decay,
-        }
-
-    return OptimizersContainer.Config(
-        param_groups=[
-            ParamGroupConfig(
-                pattern=r"(?:norm\.weight|\.bias)$",
-                optimizer_name="AdamW",
-                optimizer_kwargs=adamw(lr, 0.0),
-            ),
-            ParamGroupConfig(
-                pattern=r"(?:^|\.)(?:tok_embeddings|lm_head)\.weight$",
-                optimizer_name="AdamW",
-                optimizer_kwargs=adamw(lr, weight_decay),
-                # Middle pipeline stages hold neither.
-                allow_empty=True,
-            ),
-            ParamGroupConfig(
-                pattern=r".*",
-                optimizer_name="AdamW",
-                optimizer_kwargs=adamw(lr / model_config.m_width, weight_decay),
             ),
         ],
     )

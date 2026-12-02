@@ -88,7 +88,6 @@ class MuPConfig:
 
 # Arbitrary (untuned) values; the debug model only needs muP exercised.
 _DEBUG_MUP = MuPConfig(m_width=2, m_emb=12, m_residual=0.22)
-_MUP_130M = MuPConfig(m_width=2.5, m_emb=12, m_residual=0.284)
 
 
 def _normal_init(std: float) -> dict[str, Callable]:
@@ -393,7 +392,7 @@ _dense_130m = partial(
     n_kv_heads=5,
     head_dim=64,
     hidden_dim=2176,
-    mup=_MUP_130M,
+    mup=None,
 )
 
 # 32 layers: 2.22B non-embedding params plus a 328.3M tied embedding. Standard
@@ -445,8 +444,14 @@ def model_registry(
     non_blocking_capacity_factor: float | None = None,
     initializer_range: float = 0.02,
     attention_multiplier: float | None = None,
+    mup_override: MuPConfig | None = None,
     converters: list[ModelConfigConverter.Config] | None = None,
 ) -> ModelSpec:
+    """Build a flavor's ModelSpec.
+
+    ``mup_override`` replaces a dense flavor's built-in muP multipliers; ``None``
+    keeps the flavor's own (which is no muP for ``2b`` and ``7b``).
+    """
     get_config, max_context_len = gpt_trainstation_configs[flavor]
     context_len = seq_len or max_context_len
     if context_len > max_context_len:
@@ -454,6 +459,11 @@ def model_registry(
             f"Requested seq_len {context_len} exceeds max context length "
             f"{max_context_len} for flavor {flavor}"
         )
+    mup_kwargs = {}
+    if mup_override is not None:
+        if flavor == "debugmodel":
+            raise ValueError("mup_override applies only to the dense flavors.")
+        mup_kwargs["mup"] = mup_override
     config = get_config(
         attn_backend=attn_backend,
         moe_comm_backend=moe_comm_backend,
@@ -461,6 +471,7 @@ def model_registry(
         seq_len=context_len,
         initializer_range=initializer_range,
         attention_multiplier=attention_multiplier,
+        **mup_kwargs,
     )
     if converters is not None:
         validate_converter_compatibility(converters)
