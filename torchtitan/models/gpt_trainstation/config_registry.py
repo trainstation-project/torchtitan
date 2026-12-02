@@ -204,7 +204,7 @@ def gpt_trainstation_130m(seq_len: int | None = None) -> Trainer.Config:
             decay_type="linear",
             min_lr_factor=0,
         ),
-        microbatch_size=16,
+        microbatch_size=128,
         steps=2500,
     )
 
