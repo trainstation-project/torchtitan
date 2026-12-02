@@ -193,16 +193,14 @@ def gpt_trainstation_130m(seq_len: int | None = None) -> Trainer.Config:
         model_spec,
         mup=mup,
         optimizer=optimizer,
-        lr_scheduler=PowerLRSchedulersContainer.Config(
+        lr_scheduler=LRSchedulersContainer.Config(
             warmup_steps=250,
-            power_scale=4 * _GLOBAL_BATCH_SIZE,
-            power_exponent=-0.51,
-            tokens_per_step=_GLOBAL_BATCH_SIZE * model_spec.max_context_length,
-            decay_ratio=0.2,
-            min_lr_factor=0.1,
+            decay_ratio=0.1,
+            decay_type="linear",
+            min_lr_factor=0,
         ),
         microbatch_size=16,
-        steps=5000,
+        steps=2500,
     )
 
 
