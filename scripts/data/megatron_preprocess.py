@@ -12,9 +12,9 @@
 Port of lm-engine's ``tools/data/preprocess_data.py`` without its Ray and
 remote-staging paths. Each JSON key gets its own ``<output-prefix>_<key>``
 dataset. Input formats: ``.jsonl``, ``.jsonl.zst`` (needs ``zstandard``),
-``.json.gz``, ``.parquet``, ``.arrow`` (pre-tokenized ``tokens`` column), or a
-Hugging Face dataset name. A directory input is processed file by file, up to
-``--max-local-processes`` in parallel.
+``.jsonl.gz``, ``.json.gz``, ``.parquet``, ``.arrow`` (pre-tokenized ``tokens``
+column), or a Hugging Face dataset name. A directory input is processed file by
+file, up to ``--max-local-processes`` in parallel.
 
 Example:
     python scripts/data/megatron_preprocess.py --input data/train.jsonl \\
@@ -25,12 +25,14 @@ Example:
 from __future__ import annotations
 
 import gzip
+import importlib
 import io
 import json
 import logging
 import os
 import subprocess
 import sys
+import time
 from argparse import ArgumentParser, Namespace
 from collections.abc import Iterator
 
@@ -128,14 +130,16 @@ def convert_file(
     encoder = Encoder(tokenizer, json_keys, append_eos_token)
 
     if subset is not None and not os.path.isdir(input_file):
-        if input_file.endswith((".jsonl", ".jsonl.zst", ".json.gz", ".arrow")):
+        if input_file.endswith(
+            (".jsonl", ".jsonl.zst", ".jsonl.gz", ".json.gz", ".arrow")
+        ):
             raise ValueError(f"{input_file}: --subset only applies to HF datasets")
 
     if input_file.endswith(".jsonl"):
         encoded_docs = map(encoder.encode, open(input_file, "r", encoding="utf-8"))
     elif input_file.endswith(".jsonl.zst"):
         encoded_docs = map(encoder.encode_jsonl_zstd, _zstd_lines(input_file))
-    elif input_file.endswith(".json.gz"):
+    elif input_file.endswith((".json.gz", ".jsonl.gz")):
         encoded_docs = map(
             encoder.encode, gzip.open(input_file, "rt", encoding="utf-8")
         )
@@ -197,12 +201,21 @@ def collect_files(args: Namespace) -> list[tuple[str, str]]:
             )
             os.makedirs(output_dir, exist_ok=True)
             output_prefix = os.path.join(output_dir, os.path.splitext(name)[0])
-            # .jsonl.zst has a two-part extension.
+            # Compressed JSONL files have a two-part extension.
             if output_prefix.endswith(".jsonl"):
                 output_prefix = os.path.splitext(output_prefix)[0]
             files.append((os.path.join(root, name), output_prefix))
 
     return sorted(files, key=lambda x: x[0])
+
+
+def load_tokenizer(tokenizer_path: str, tokenizer_class: str | None = None):
+    """Build a HuggingFaceTokenizer, or ``tokenizer_class`` given as module:Class."""
+    cls = HuggingFaceTokenizer
+    if tokenizer_class:
+        module_name, class_name = tokenizer_class.split(":")
+        cls = getattr(importlib.import_module(module_name), class_name)
+    return cls(tokenizer_path=tokenizer_path)
 
 
 def process_with_subprocess(args: Namespace, files: list[tuple[str, str]]) -> None:
@@ -212,6 +225,7 @@ def process_with_subprocess(args: Namespace, files: list[tuple[str, str]]) -> No
         f"(max {args.max_local_processes} parallel)"
     )
     processes = []
+    failed = []
     for input_file, output_prefix in tqdm(files, desc="Tokenizing"):
         cmd = [
             sys.executable,
@@ -229,13 +243,26 @@ def process_with_subprocess(args: Namespace, files: list[tuple[str, str]]) -> No
             cmd += ["--subset", args.subset]
         if args.append_eod:
             cmd += ["--append-eod"]
+        if args.tokenizer_class:
+            cmd += ["--tokenizer-class", args.tokenizer_class]
 
         while len(processes) >= args.max_local_processes:
-            processes = [p for p in processes if p.poll() is None]
+            running = []
+            for process in processes:
+                returncode = process.poll()
+                if returncode is None:
+                    running.append(process)
+                elif returncode != 0:
+                    failed.append(process.args)
+            processes = running
+            if len(processes) >= args.max_local_processes:
+                time.sleep(0.1)
 
         processes.append(subprocess.Popen(cmd))
 
-    failed = [p.args for p in tqdm(processes, desc="Waiting for jobs") if p.wait() != 0]
+    failed.extend(
+        p.args for p in tqdm(processes, desc="Waiting for jobs") if p.wait() != 0
+    )
     if failed:
         raise RuntimeError(f"{len(failed)} tokenization jobs failed: {failed}")
 
@@ -261,6 +288,14 @@ def get_args() -> Namespace:
     group.add_argument(
         "--append-eod", action="store_true", help="Append EOS after each document"
     )
+    group.add_argument(
+        "--tokenizer-class",
+        type=str,
+        default=None,
+        help="Tokenizer to use instead of HuggingFaceTokenizer, as module:Class. "
+        "It is built as Class(tokenizer_path=<--tokenizer>) and must provide "
+        "encode(text), eos_id and get_vocab_size().",
+    )
 
     group = parser.add_argument_group(title="output data")
     group.add_argument(
@@ -284,7 +319,7 @@ def main() -> None:
     if os.path.isfile(args.input) or not os.path.exists(args.input):
         # A single file, or an HF dataset name.
         skipped = convert_file(
-            tokenizer=HuggingFaceTokenizer(tokenizer_path=args.tokenizer),
+            tokenizer=load_tokenizer(args.tokenizer, args.tokenizer_class),
             input_file=args.input,
             output_prefix=args.output_prefix,
             subset=args.subset,

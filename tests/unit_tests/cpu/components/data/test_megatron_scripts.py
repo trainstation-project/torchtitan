@@ -18,6 +18,7 @@ import pytest
 import torch
 
 from scripts.data import megatron_merge, megatron_preprocess
+from scripts.data.decon_tokenize.plan_groups import plan_groups
 from scripts.data.megatron_merge import get_groups_by_sizes, merge_files
 from scripts.data.megatron_preprocess import collect_files, convert_file
 
@@ -114,8 +115,9 @@ def test_convert_empty_document_is_dropped(tmp_path) -> None:
     assert _documents(f"{output_prefix}_text") == [_tokens("x") + [_EOS]]
 
 
-def test_convert_json_gz(tmp_path) -> None:
-    input_file = tmp_path / "data.json.gz"
+@pytest.mark.parametrize("name", ["data.json.gz", "data.jsonl.gz"])
+def test_convert_gzip(tmp_path, name) -> None:
+    input_file = tmp_path / name
     with gzip.open(input_file, "wt", encoding="utf-8") as f:
         f.write(json.dumps({"text": "gz"}) + "\n")
     output_prefix = str(tmp_path / "data")
@@ -319,3 +321,31 @@ def test_merge_main_input_prefixes_creates_parent(tmp_path, monkeypatch) -> None
 
     assert os.path.exists(get_idx_path(str(output_prefix)))
     assert _documents(str(output_prefix)) == [[7]]
+
+
+# ------------------------------------------------ decon_tokenize/plan_groups
+
+
+def test_plan_groups_even_contiguous_groups_within_budget() -> None:
+    objects = {
+        "b/2.jsonl.zst": 10,
+        "a/1.jsonl.zst": 10,
+        "b/1.jsonl.zst": 10,
+        "b/3.jsonl.gz": 10,
+        "c/4.jsonl.zst": 10,
+    }
+
+    groups = plan_groups(objects, max_group_bytes=25)
+
+    # 50 bytes need three groups; they keep sorted key order across directories.
+    assert groups == [
+        {"name": "00000", "keys": ["a/1.jsonl.zst", "b/1.jsonl.zst"], "num_bytes": 20},
+        {"name": "00001", "keys": ["b/2.jsonl.zst"], "num_bytes": 10},
+        {"name": "00002", "keys": ["b/3.jsonl.gz", "c/4.jsonl.zst"], "num_bytes": 20},
+    ]
+
+
+def test_plan_groups_rejects_shared_stems() -> None:
+    # decon would write both as a/1.jsonl.gz.
+    with pytest.raises(ValueError):
+        plan_groups({"a/1.jsonl.zst": 1, "a/1.jsonl.gz": 1}, max_group_bytes=10)
