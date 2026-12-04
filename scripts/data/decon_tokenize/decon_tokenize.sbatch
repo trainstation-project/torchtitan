@@ -92,8 +92,16 @@ name="$("$PYTHON" -c 'import json, sys; print(json.loads(sys.argv[1])["name"])' 
 dest="${OUTPUT_PREFIX%/}"
 meta="${METADATA_PREFIX%/}/$name"
 if s5cmd ls "$meta/_SUCCESS" >/dev/null 2>&1; then
-    log "$meta/_SUCCESS exists, skipping"
-    exit 0
+    # Group names are reused after a re-plan, so skip only if the finished group was
+    # built from exactly this plan line; otherwise its shards would silently be lost.
+    if s5cmd cat "$meta/manifest.json" | "$PYTHON" -c 'import json, sys
+sys.exit(json.load(sys.stdin)["group"] != json.loads(sys.argv[1]))' "$group_json"; then
+        log "$meta/_SUCCESS exists, skipping"
+        exit 0
+    fi
+    echo "$meta was built from a different plan line than line $((task + 1)) of" \
+        "$PLAN; delete it and $dest/$name.{bin,idx}, or use new prefixes" >&2
+    exit 1
 fi
 
 work="${SCRATCH_DIR:-/tmp}/decon-tokenize/${SLURM_ARRAY_JOB_ID:-$$}_$task"
