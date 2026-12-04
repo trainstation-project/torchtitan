@@ -97,7 +97,7 @@ EOF
 
     # Queueing check: a run counts only if the server rarely had requests waiting (the 2 h limit is wall-clock).
     local waiting="$PTE_JOBS/configs/${name}.waiting"
-    (while sleep 30; do curl -s "http://127.0.0.1:$PORT/metrics" | awk '/^vllm:num_requests_waiting/ {s += $2} END {print s + 0}'; done) > "$waiting" &
+    (while sleep 30; do curl -s "http://127.0.0.1:$PORT/metrics" | awk '/^vllm:num_requests_waiting[{ ]/ {s += $2} END {print s + 0}'; done) > "$waiting" &
     local sampler=$!
     "$harbor" run -c "$PTE_JOBS/configs/${name}__main.yaml" --quiet & local main=$!
     "$harbor" run -c "$PTE_JOBS/configs/${name}__povray.yaml" --quiet & local povray=$!
