@@ -65,8 +65,9 @@ GPUS=0,1 scripts/skyrl/sft_granite4p2_3b.sh num_steps=20  # quick check on two G
 
 Both train all weights (no LoRA) with Megatron TP=1, i.e. one model replica per GPU. `MODEL_NAME`
 takes other Granite dense checkpoints, e.g. `ibm-granite/granite-4.1-3b`. A base checkpoint such as
-`ibm-granite/granite-4.1-3b-base` ships no chat template: give it one first with SkyRL's
-`examples/train/granite/add_chat_template.py` and pass the directory it writes as `MODEL_NAME`.
+`ibm-granite/granite-4.1-3b-base` ships no chat template: give it a plain-text one first with SkyRL's
+`examples/train/granite/add_chat_template.py` and pass the directory it writes as `MODEL_NAME`. (Base
+checkpoints ignore Granite's chat role tokens, so the instruct models' template does not work for them.)
 
 SFT takes Hugging Face dataset names or local paths in `train_datasets`, in Alpaca columns
 (`instruction`/`input`/`output`) or as a chat `messages` column. It logs the training loss every step

@@ -31,7 +31,7 @@ set -euo pipefail
 # trainstation-project/SkyRL, branch amd-granite: SkyRL PR #2751 (Megatron on AMD GPUs) plus Granite
 # support (SkyRL PR #2858). Bump to a SkyRL main commit once both merge.
 : "${SKYRL_REPO:=https://github.com/trainstation-project/SkyRL}"
-: "${SKYRL_COMMIT:=06b6b3a56322ee9f359a89fbbb0269f2d610ba11}"
+: "${SKYRL_COMMIT:=9ae5350094d37182987b60b502e0a38d85b9ab1f}"
 # The image PR #2751 was built into, for AMD nodes (informational: the script runs inside it). The
 # Granite commit adds no dependency, so the image's packages match this commit's uv.lock.
 SKYRL_ROCM_IMAGE=public.ecr.aws/c0j9y8m2/skyrl-test:megatron-rocm-cda222a1
