@@ -13,7 +13,8 @@
 #   SKYRL_DIR        an existing SkyRL checkout to use as-is instead of SKYRL_COMMIT, e.g. while
 #                    developing SkyRL. Its HEAD and any local diff are recorded.
 #   SKYRL_CACHE_DIR  where pinned checkouts live, one per commit (default ~/.cache/skyrl)
-#   SKYRL_REPO       SkyRL remote (default https://github.com/skyrl-project/SkyRL)
+#   SKYRL_REPO       SkyRL remote (default https://github.com/skyrl-project/SkyRL); a script that pins a
+#                    commit on a fork sets it before sourcing this file
 #   RUN_ROOT         parent of run directories (default <torchtitan>/outputs/skyrl)
 #   PLATFORM         rocm or cuda (default: rocm if /dev/kfd exists, else cuda)
 #   GPUS             GPUs to use, e.g. 0,1,2,3,4,5 to leave 6 and 7 free (default: all). Sets NUM_GPUS.

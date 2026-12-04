@@ -14,6 +14,8 @@ is torchtitan's environment.
 | `lib.sh` | Shared setup: SkyRL checkout, platform launcher, run directory, `launch_info.txt` |
 | `gsm8k_qwen3_5_2b.sh` | GRPO on GSM8K, Qwen3.5-2B, Megatron, colocated on 8 GPUs |
 | `dapo_qwen3_5_2b.sh` | DAPO on DAPO-Math-17k (eval AIME 2024), Qwen3.5-2B, Megatron, colocated; checkpoints and resumes |
+| `gsm8k_granite4p2_3b.sh` | GRPO on GSM8K, IBM Granite 4.2-3b, Megatron, colocated, full fine-tuning |
+| `sft_granite4p2_3b.sh` | Supervised fine-tuning of Granite 4.2-3b with Megatron: Alpaca, or Tulu 3 with sequence packing |
 
 ## Run on an AMD node (MI300X / MI355X)
 
@@ -45,6 +47,33 @@ fetches SkyRL and prepares GSM8K; the model downloads into `HF_HOME`.
 
 On a 8x MI355X node, step 1 takes about 170 s (kernel compilation), later steps about 65 s, and the mean
 reward goes from about 0.35 to 0.70 in three steps.
+
+### Granite
+
+Granite support is not in a SkyRL release yet, so the Granite scripts pin a commit of
+[trainstation-project/SkyRL](https://github.com/trainstation-project/SkyRL), branch `amd-granite`:
+SkyRL PR [#2751](https://github.com/skyrl-project/SkyRL/pull/2751) (Megatron on AMD GPUs) plus
+PR [#2858](https://github.com/skyrl-project/SkyRL/pull/2858) (Granite). Build on that branch to change
+SkyRL's Granite code. The same ROCm image works: the Granite commit adds no dependency.
+
+```bash
+scripts/skyrl/gsm8k_granite4p2_3b.sh                      # RL: GRPO on GSM8K, 20 epochs
+scripts/skyrl/sft_granite4p2_3b.sh                        # SFT on Alpaca, 300 steps
+DATASET=tulu3 scripts/skyrl/sft_granite4p2_3b.sh          # SFT on Tulu 3, packed 4k-token sequences
+GPUS=0,1 scripts/skyrl/sft_granite4p2_3b.sh num_steps=20  # quick check on two GPUs
+```
+
+Both train all weights (no LoRA) with Megatron TP=1, i.e. one model replica per GPU. `MODEL_NAME`
+takes other Granite dense checkpoints, e.g. `ibm-granite/granite-4.1-3b`. A base checkpoint such as
+`ibm-granite/granite-4.1-3b-base` ships no chat template: give it one first with SkyRL's
+`examples/train/granite/add_chat_template.py` and pass the directory it writes as `MODEL_NAME`.
+
+SFT takes Hugging Face dataset names or local paths in `train_datasets`, in Alpaca columns
+(`instruction`/`input`/`output`) or as a chat `messages` column. It logs the training loss every step
+and the eval loss every 50 steps, and exports Hugging Face weights to `RUN_DIR/exports` at the end.
+
+On 2x MI355X: GSM8K with `TRAIN_BATCH_SIZE=512 MINI_BATCH_SIZE=128` takes about 2.5 minutes a step, and
+held-out accuracy goes from 0.745 to 0.93 in 5 steps (thinking on, 2048-token responses).
 
 ### What differs between AMD and NVIDIA
 
@@ -88,6 +117,7 @@ commit in the script for runs you want to keep.
 
 ## Adding an experiment
 
-Copy `gsm8k_qwen3_5_2b.sh` and change the model, data, and flags. Keep `SKYRL_COMMIT` a full 40-character
+Copy `gsm8k_qwen3_5_2b.sh` and change the model, data, and flags. To pin a commit that lives on a SkyRL fork,
+set `SKYRL_REPO` before sourcing `lib.sh`, as the Granite scripts do. Keep `SKYRL_COMMIT` a full 40-character
 hash. An experiment that needs a newer SkyRL pins its own commit; older scripts keep theirs, so their runs
 stay reproducible.
