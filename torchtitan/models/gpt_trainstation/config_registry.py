@@ -4,7 +4,7 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-from typing import cast
+from typing import Any, cast
 
 from torch.distributed.tensor import Shard
 
@@ -19,7 +19,6 @@ from torchtitan.components.optimizer import (
     LRSchedulersContainer,
     OptimizersContainer,
     ParamGroupConfig,
-    PowerLRSchedulersContainer,
 )
 from torchtitan.config import ParallelismConfig, TrainingConfig
 from torchtitan.distributed.activation_checkpoint import SelectiveAC
@@ -38,7 +37,7 @@ from torchtitan.trainer import Trainer
 from . import _DEBUG_MUP, model_registry
 from .model import GptTrainstationModel
 from .mup import build_mup_dense, mup_adamw_optimizer, MuPTrainingConfig
-from .trainer import GptTrainstationTrainer
+from .trainer import GptTrainstationMuPTrainer, GptTrainstationTrainer
 
 
 def gpt_trainstation_debugmodel(
@@ -122,11 +121,13 @@ _GLOBAL_BATCH_SIZE = 1024
 def _dense_pretrain(
     model_spec: ModelSpec,
     *,
+    config_cls: type[GptTrainstationTrainer.Config]
+    | type[GptTrainstationMuPTrainer.Config],
+    trainer_fields: dict[str, Any],
     optimizer: OptimizersContainer.Config,
     lr_scheduler: LRSchedulersContainer.Config,
     microbatch_size: int,
     steps: int,
-    mup: MuPTrainingConfig | None = None,
 ) -> Trainer.Config:
     """Pretrain a dense flavor on Megatron data.
 
@@ -134,19 +135,15 @@ def _dense_pretrain(
     on the command line (``--dataloader.data_paths a,b`` and optionally
     ``--dataloader.data_weights 0.7 0.3``) and downloads the tokenizer.
 
-    With ``mup``, returns a ``GptTrainstationTrainer.Config`` so the muP settings
-    and vocab size can be overridden with ``--mup.<field>`` and
-    ``--vocab_size``; ``model_spec`` and ``optimizer`` must then come from
-    ``build_mup_dense`` with the same ``mup``.
+    ``config_cls`` is the trainer config that rebuilds the model and optimizer
+    from its CLI fields (``trainer_fields``): ``GptTrainstationTrainer.Config``
+    (``--lr``, ``--initializer_range``, ``--vocab_size``) or
+    ``GptTrainstationMuPTrainer.Config`` (``--mup.<field>``, ``--vocab_size``).
+    ``model_spec`` and ``optimizer`` must agree with ``trainer_fields``.
     """
     context_len = model_spec.max_context_length
-    if mup is None:
-        config_cls, extra = Trainer.Config, {}
-    else:
-        config_cls = GptTrainstationTrainer.Config
-        extra = {"mup": mup, "vocab_size": decoder_vocab_size(model_spec)}
     return config_cls(
-        **extra,
+        **trainer_fields,
         loss=ChunkedLossWrapper.Config(
             loss_fn=CrossEntropyLoss.Config(
                 global_vocab_size=decoder_vocab_size(model_spec),
@@ -179,6 +176,47 @@ def _dense_pretrain(
     )
 
 
+def _standard_dense_pretrain(
+    flavor: str,
+    *,
+    seq_len: int | None,
+    lr: float,
+    initializer_range: float,
+    attn_backend: str,
+    lr_scheduler: LRSchedulersContainer.Config,
+    microbatch_size: int,
+    steps: int,
+    vocab_size: int | None = None,
+) -> GptTrainstationTrainer.Config:
+    """Pretrain a dense flavor with standard parametrization (no muP): normal
+    init with std ``initializer_range`` and plain AdamW at ``lr``, both
+    overridable with ``--lr`` and ``--initializer_range``."""
+    model_spec = model_registry(
+        flavor,
+        seq_len=seq_len,
+        initializer_range=initializer_range,
+        attn_backend=attn_backend,
+        vocab_size=vocab_size,
+    )
+    return cast(
+        GptTrainstationTrainer.Config,
+        _dense_pretrain(
+            model_spec,
+            config_cls=GptTrainstationTrainer.Config,
+            trainer_fields={
+                "lr": lr,
+                "initializer_range": initializer_range,
+                "attn_backend": attn_backend,
+                "vocab_size": decoder_vocab_size(model_spec),
+            },
+            optimizer=adamw_optimizer(lr=lr, eps=1e-10),
+            lr_scheduler=lr_scheduler,
+            microbatch_size=microbatch_size,
+            steps=steps,
+        ),
+    )
+
+
 def gpt_trainstation_130m(seq_len: int | None = None) -> Trainer.Config:
     """Dense 24-layer, ~130M non-embedding params, lm-engine's muP recipe.
 
@@ -198,7 +236,8 @@ def gpt_trainstation_130m(seq_len: int | None = None) -> Trainer.Config:
     model_spec, optimizer = build_mup_dense("130m", seq_len=seq_len, mup=mup)
     return _dense_pretrain(
         model_spec,
-        mup=mup,
+        config_cls=GptTrainstationMuPTrainer.Config,
+        trainer_fields={"mup": mup, "vocab_size": decoder_vocab_size(model_spec)},
         optimizer=optimizer,
         lr_scheduler=LRSchedulersContainer.Config(
             warmup_steps=250,
@@ -211,7 +250,9 @@ def gpt_trainstation_130m(seq_len: int | None = None) -> Trainer.Config:
     )
 
 
-def gpt_trainstation_2b(seq_len: int | None = None) -> Trainer.Config:
+def gpt_trainstation_2b(
+    seq_len: int | None = None,
+) -> GptTrainstationTrainer.Config:
     """Dense 32-layer, ~2.2B non-embedding params, standard parametrization.
 
     No muP: normal init with std 0.02 and plain AdamW at 3e-4, with linear
@@ -221,12 +262,12 @@ def gpt_trainstation_2b(seq_len: int | None = None) -> Trainer.Config:
     Attention runs FlashAttention 4 through FlexAttention's FLASH backend
     (Hopper or Blackwell; needs the ``flash-attn-4`` package).
     """
-    model_spec = model_registry(
-        "2b", seq_len=seq_len, initializer_range=0.02, attn_backend="flex_flash"
-    )
-    return _dense_pretrain(
-        model_spec,
-        optimizer=adamw_optimizer(lr=3e-4, eps=1e-10),
+    return _standard_dense_pretrain(
+        "2b",
+        seq_len=seq_len,
+        lr=3e-4,
+        initializer_range=0.02,
+        attn_backend="flex_flash",
         lr_scheduler=LRSchedulersContainer.Config(
             warmup_steps=2000,
             decay_ratio=0.2,
@@ -238,7 +279,9 @@ def gpt_trainstation_2b(seq_len: int | None = None) -> Trainer.Config:
     )
 
 
-def gpt_trainstation_4b(seq_len: int | None = None) -> Trainer.Config:
+def gpt_trainstation_4b(
+    seq_len: int | None = None,
+) -> GptTrainstationTrainer.Config:
     """Dense 32-layer, ~3.1B non-embedding params, Qwen3.5-4B's width and depth.
 
     All layers are full GQA attention (32 query / 8 KV heads of dim 128). No
@@ -246,15 +289,19 @@ def gpt_trainstation_4b(seq_len: int | None = None) -> Trainer.Config:
     and a WSD-style linear decay over the last 20% of steps. 120000 steps of
     512K tokens is about 62.9B tokens (~Chinchilla for 3.1B).
 
+    The vocab is sized for the kimi-k3-d1 tokenizer: its 162,731 ids padded to
+    a multiple of 128.
+
     Attention runs FlashAttention 4 through FlexAttention's FLASH backend
     (Hopper or Blackwell; needs the ``flash-attn-4`` package).
     """
-    model_spec = model_registry(
-        "4b", seq_len=seq_len, initializer_range=0.02, attn_backend="flex_flash"
-    )
-    return _dense_pretrain(
-        model_spec,
-        optimizer=adamw_optimizer(lr=3e-4, eps=1e-10),
+    return _standard_dense_pretrain(
+        "4b",
+        seq_len=seq_len,
+        lr=3e-4,
+        initializer_range=0.02,
+        attn_backend="flex_flash",
+        vocab_size=162816,
         lr_scheduler=LRSchedulersContainer.Config(
             warmup_steps=2000,
             decay_ratio=0.2,
@@ -266,7 +313,9 @@ def gpt_trainstation_4b(seq_len: int | None = None) -> Trainer.Config:
     )
 
 
-def gpt_trainstation_7b(seq_len: int | None = None) -> Trainer.Config:
+def gpt_trainstation_7b(
+    seq_len: int | None = None,
+) -> GptTrainstationTrainer.Config:
     """Dense 32-layer, ~2.2B non-embedding params, standard parametrization.
 
     No muP: normal init with std 0.02 and plain AdamW at 3e-4, with linear
@@ -276,12 +325,12 @@ def gpt_trainstation_7b(seq_len: int | None = None) -> Trainer.Config:
     Attention runs FlashAttention 4 through FlexAttention's FLASH backend
     (Hopper or Blackwell; needs the ``flash-attn-4`` package).
     """
-    model_spec = model_registry(
-        "7b", seq_len=seq_len, initializer_range=0.02, attn_backend="flex_flash"
-    )
-    return _dense_pretrain(
-        model_spec,
-        optimizer=adamw_optimizer(lr=3e-4, eps=1e-10),
+    return _standard_dense_pretrain(
+        "7b",
+        seq_len=seq_len,
+        lr=3e-4,
+        initializer_range=0.02,
+        attn_backend="flex_flash",
         lr_scheduler=LRSchedulersContainer.Config(
             warmup_steps=2000,
             decay_ratio=0.2,
