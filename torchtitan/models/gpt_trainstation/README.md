@@ -26,8 +26,14 @@ standard parametrization (no muP): normal init with std 0.02 and plain AdamW.
 Its attention runs FlashAttention 4 (FlexAttention's FLASH backend), which needs
 a Hopper or Blackwell GPU and `pip install --pre flash-attn-4`.
 
+The `4b` flavor takes Qwen3.5-4B's text shape with every layer full attention
+(no Gated DeltaNet layers, no attention output gate, full RoPE): dim 2560, 32
+layers, 16 query / 4 KV heads of dim 256, SwiGLU hidden 9216. It has 3.10B
+non-embedding parameters plus a 328.3M tied embedding, and trains like `2b`
+(standard parametrization, AdamW, FlashAttention 4) for 120000 steps.
+
 Launch either with the data passed on the command line (`CONFIG` defaults to
-`gpt_trainstation_130m`; set `CONFIG=gpt_trainstation_2b` for the 2b run):
+`gpt_trainstation_130m`; set `CONFIG=gpt_trainstation_2b` or `gpt_trainstation_4b` for the larger runs):
 
 ```bash
 DATA_PATHS=/data/shard_00000,/data/shard_00001 DATA_WEIGHTS="0.6 0.4" \

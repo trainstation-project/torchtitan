@@ -238,6 +238,34 @@ def gpt_trainstation_2b(seq_len: int | None = None) -> Trainer.Config:
     )
 
 
+def gpt_trainstation_4b(seq_len: int | None = None) -> Trainer.Config:
+    """Dense 32-layer, ~3.1B non-embedding params, Qwen3.5-4B's shape.
+
+    All layers are full GQA attention (16 query / 4 KV heads of dim 256). No
+    muP: normal init with std 0.02 and plain AdamW at 3e-4, with linear warmup
+    and a WSD-style linear decay over the last 20% of steps. 120000 steps of
+    512K tokens is about 62.9B tokens (~Chinchilla for 3.1B).
+
+    Attention runs FlashAttention 4 through FlexAttention's FLASH backend
+    (Hopper or Blackwell; needs the ``flash-attn-4`` package).
+    """
+    model_spec = model_registry(
+        "4b", seq_len=seq_len, initializer_range=0.02, attn_backend="flex_flash"
+    )
+    return _dense_pretrain(
+        model_spec,
+        optimizer=adamw_optimizer(lr=3e-4, eps=1e-10),
+        lr_scheduler=LRSchedulersContainer.Config(
+            warmup_steps=2000,
+            decay_ratio=0.2,
+            decay_type="linear",
+            min_lr_factor=0.1,
+        ),
+        microbatch_size=16,
+        steps=120000,
+    )
+
+
 def gpt_trainstation_7b(seq_len: int | None = None) -> Trainer.Config:
     """Dense 32-layer, ~2.2B non-embedding params, standard parametrization.
 

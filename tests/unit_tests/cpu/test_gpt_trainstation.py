@@ -20,6 +20,7 @@ from torchtitan.models.gpt_trainstation.config_registry import (
     dist_muon_optimizer,
     gpt_trainstation_130m,
     gpt_trainstation_2b,
+    gpt_trainstation_4b,
     gpt_trainstation_debugmodel,
     gpt_trainstation_debugmodel_megatron,
     mup_adamw_optimizer,
@@ -464,3 +465,24 @@ def test_2b_size_and_standard_parametrization(monkeypatch) -> None:
     num_params = sum(p.numel() for p in model.parameters())
     num_embedding = model.tok_embeddings.weight.numel()
     assert 2.2e9 < num_params - num_embedding < 2.25e9
+
+
+def test_4b_size_and_standard_parametrization(monkeypatch) -> None:
+    # flex_flash (FA4) checks for a Hopper or Blackwell GPU at config time.
+    monkeypatch.setattr(
+        "torchtitan.tools.utils.has_cuda_capability", lambda major, minor: True
+    )
+    config = gpt_trainstation_4b().model_spec.model
+    assert len(config.layers) == 32
+    assert config.m_width is None and config.m_emb is None
+    layer = config.layers[0]
+    assert layer.moe is None and layer.m_residual is None
+    assert layer.attention.n_heads == 16 and layer.attention.n_kv_heads == 4
+    assert layer.attention.head_dim == 256
+
+    with torch.device("meta"):
+        model = config.build()
+    assert model.tok_embeddings.weight is model.lm_head.weight
+    num_params = sum(p.numel() for p in model.parameters())
+    num_embedding = model.tok_embeddings.weight.numel()
+    assert 3.05e9 < num_params - num_embedding < 3.15e9

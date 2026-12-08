@@ -411,6 +411,22 @@ _dense_2b = partial(
 )
 
 
+# Qwen3.5-4B's text shape with every layer full attention (no Gated DeltaNet
+# layers, no attention output gate, full rather than partial RoPE). 32 layers:
+# 3.10B non-embedding params plus a 328.3M tied embedding. Standard
+# parametrization (no muP).
+_dense_4b = partial(
+    _dense,
+    dim=2560,
+    n_layers=32,
+    n_heads=16,
+    n_kv_heads=4,
+    head_dim=256,
+    hidden_dim=9216,
+    mup=None,
+)
+
+
 _dense_7b = partial(
     _dense,
     dim=4096,
@@ -427,6 +443,7 @@ gpt_trainstation_configs = {
     "debugmodel": (_debugmodel, 4096),
     "130m": (_dense_130m, 4096),
     "2b": (_dense_2b, 4096),
+    "4b": (_dense_4b, 4096),
     "7b": (_dense_7b, 4096),
 }
 
