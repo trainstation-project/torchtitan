@@ -25,7 +25,10 @@ from torchtitan.models.gpt_trainstation.config_registry import (
     gpt_trainstation_debugmodel_megatron,
     mup_adamw_optimizer,
 )
-from torchtitan.models.gpt_trainstation.trainer import GptTrainstationTrainer
+from torchtitan.models.gpt_trainstation.trainer import (
+    GptTrainstationMuPTrainer,
+    GptTrainstationTrainer,
+)
 from torchtitan.trainer import Trainer
 
 _SEQ_LEN = 64
@@ -47,6 +50,12 @@ def _fake_trainer_init(tokenizer_vocab_size: int):
 def _parse_130m(*extra: str):
     return ConfigManager().parse_args(
         ["--module", "gpt_trainstation", "--config", "gpt_trainstation_130m", *extra]
+    )
+
+
+def _parse_4b(*extra: str):
+    return ConfigManager().parse_args(
+        ["--module", "gpt_trainstation", "--config", "gpt_trainstation_4b", *extra]
     )
 
 
@@ -399,11 +408,11 @@ def test_130m_mup_cli_overrides_rebuild_model_and_optimizer(monkeypatch) -> None
         "--mup.attention_multiplier", "0.02",
         "--mup.lr", "5e-3",
     )  # fmt: skip
-    assert isinstance(config, GptTrainstationTrainer.Config)
+    assert isinstance(config, GptTrainstationMuPTrainer.Config)
 
     # Only the rebuild before Trainer.__init__ is under test.
     monkeypatch.setattr(Trainer, "__init__", _fake_trainer_init(128148))
-    GptTrainstationTrainer(config)
+    GptTrainstationMuPTrainer(config)
 
     model = config.model_spec.model
     layer = model.layers[0]
@@ -424,7 +433,7 @@ def test_130m_mup_cli_overrides_rebuild_model_and_optimizer(monkeypatch) -> None
 def test_130m_vocab_size_cli_pads_and_rebuilds(monkeypatch) -> None:
     config = _parse_130m("--vocab_size", "100000")
     monkeypatch.setattr(Trainer, "__init__", _fake_trainer_init(99000))
-    GptTrainstationTrainer(config)
+    GptTrainstationMuPTrainer(config)
 
     padded = 100096  # next multiple of 128
     model = config.model_spec.model
@@ -438,7 +447,7 @@ def test_130m_vocab_size_smaller_than_tokenizer_raises(monkeypatch) -> None:
     config = _parse_130m("--vocab_size", "1000")
     monkeypatch.setattr(Trainer, "__init__", _fake_trainer_init(128148))
     with pytest.raises(ValueError, match="smaller than the tokenizer"):
-        GptTrainstationTrainer(config)
+        GptTrainstationMuPTrainer(config)
 
 
 def test_2b_size_and_standard_parametrization(monkeypatch) -> None:
@@ -486,3 +495,53 @@ def test_4b_size_and_standard_parametrization(monkeypatch) -> None:
     num_params = sum(p.numel() for p in model.parameters())
     num_embedding = model.tok_embeddings.weight.numel()
     assert 3.05e9 < num_params - num_embedding < 3.15e9
+    # Sized for the kimi-k3-d1 tokenizer.
+    assert config.vocab_size == 162816
+    assert num_embedding == 162816 * 2560
+
+
+def test_4b_cli_overrides_rebuild_model_and_optimizer(monkeypatch) -> None:
+    # flex_flash (FA4) checks for a Hopper or Blackwell GPU at config time.
+    monkeypatch.setattr(
+        "torchtitan.tools.utils.has_cuda_capability", lambda major, minor: True
+    )
+    config = _parse_4b(
+        "--lr", "1e-3",
+        "--initializer_range", "0.01",
+        "--vocab_size", "100000",
+    )  # fmt: skip
+    assert isinstance(config, GptTrainstationTrainer.Config)
+
+    # Only the rebuild before Trainer.__init__ is under test.
+    monkeypatch.setattr(Trainer, "__init__", _fake_trainer_init(99000))
+    GptTrainstationTrainer(config)
+
+    model = config.model_spec.model
+    layer = model.layers[0]
+    assert model.m_width is None and layer.m_residual is None
+    # The attention backend survives the rebuild.
+    assert layer.attention.inner_attention.kernel_options == {"BACKEND": "FLASH"}
+    assert model.tok_embeddings.param_init["weight"].keywords["std"] == 0.01
+    wo_std = layer.attention.wo.param_init["weight"].keywords["std"]
+    assert wo_std == pytest.approx(0.01 / (2 * len(model.layers)) ** 0.5)
+    kwargs = [g.optimizer_kwargs for g in config.optimizer.param_groups]
+    assert [k["lr"] for k in kwargs] == [1e-3, 1e-3]
+    assert [k["weight_decay"] for k in kwargs] == [0.0, 0.1]
+
+    padded = 100096  # next multiple of 128
+    assert model.vocab_size == padded
+    assert model.tok_embeddings.num_embeddings == padded
+    assert model.lm_head.out_features == padded
+    assert config.loss.loss_fn.global_vocab_size == padded
+
+
+def test_4b_defaults_without_cli_overrides(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "torchtitan.tools.utils.has_cuda_capability", lambda major, minor: True
+    )
+    config = _parse_4b()
+    assert (config.lr, config.initializer_range, config.vocab_size) == (
+        3e-4,
+        0.02,
+        162816,
+    )

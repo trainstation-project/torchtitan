@@ -30,8 +30,14 @@ The `4b` flavor takes Qwen3.5-4B's width, depth and FFN size with every layer
 full attention (no Gated DeltaNet layers, no attention output gate, full RoPE)
 and 128-dim heads: dim 2560, 32
 layers, 32 query / 8 KV heads of dim 128, SwiGLU hidden 9216. It has 3.10B
-non-embedding parameters plus a 328.3M tied embedding, and trains like `2b`
-(standard parametrization, AdamW, FlashAttention 4) for 120000 steps.
+non-embedding parameters. Its config sizes the vocab for the kimi-k3-d1
+tokenizer (162,731 ids padded to 162,816), a 416.8M tied embedding (3.52B
+total), and trains like `2b` (standard parametrization, AdamW, FlashAttention 4)
+for 120000 steps.
+
+The `2b`, `4b` and `7b` configs take their lr, init std and vocab size from the
+command line (`--lr 3e-4 --initializer_range 0.02 --vocab_size 162816`); the
+model and the optimizer are rebuilt from them before training starts.
 
 Launch either with the data passed on the command line (`CONFIG` defaults to
 `gpt_trainstation_130m`; set `CONFIG=gpt_trainstation_2b` or `gpt_trainstation_4b` for the larger runs):
