@@ -477,8 +477,8 @@ def test_4b_size_and_standard_parametrization(monkeypatch) -> None:
     assert config.m_width is None and config.m_emb is None
     layer = config.layers[0]
     assert layer.moe is None and layer.m_residual is None
-    assert layer.attention.n_heads == 16 and layer.attention.n_kv_heads == 4
-    assert layer.attention.head_dim == 256
+    assert layer.attention.n_heads == 32 and layer.attention.n_kv_heads == 8
+    assert layer.attention.head_dim == 128
 
     with torch.device("meta"):
         model = config.build()
