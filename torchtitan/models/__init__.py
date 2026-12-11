@@ -10,6 +10,7 @@ _supported_models = frozenset(
         "deepseek_v4",
         "flux",
         "gpt_trainstation",
+        "granite",
         "llama3",
         "qwen3",
         "qwen3_5",
