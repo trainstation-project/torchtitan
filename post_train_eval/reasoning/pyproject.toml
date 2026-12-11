@@ -1,0 +1,18 @@
+[project]
+name = "eval"
+version = "0.1.0"
+description = "Generation-based evals (AIME, LiveCodeBench) against a vLLM OpenAI-compatible server"
+requires-python = ">=3.10"
+dependencies = [
+    "openai>=1.50",
+    "huggingface_hub>=0.25",
+    "pyarrow>=15",
+    "tqdm",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["eval", "benchmarks"]
