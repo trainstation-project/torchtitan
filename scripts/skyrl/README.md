@@ -89,7 +89,8 @@ averaged their weights. `sft_if_data.md` describes how the data was built and ho
 | seed 401 / 402 / 403 | 87.7 / 86.3 / 87.3 | 46.9 / 45.3 / 45.0 |
 | average of the 3 seeds | 87.4 | 46.9 |
 
-Thinking on, mean over 5 samples per prompt, temperature 0.6, top-p 0.95, 32,768-token budget.
+Thinking on, mean over 5 samples per prompt, temperature 0.6, top-p 0.95, 32,768-token budget, measured
+with `post_train_eval/instruction_following` (#38).
 
 On one 8x MI355X node:
 
