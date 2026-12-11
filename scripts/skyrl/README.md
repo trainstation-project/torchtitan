@@ -16,6 +16,7 @@ is torchtitan's environment.
 | `dapo_qwen3_5_2b.sh` | DAPO on DAPO-Math-17k (eval AIME 2024), Qwen3.5-2B, Megatron, colocated; checkpoints and resumes |
 | `gsm8k_granite4p2_3b.sh` | GRPO on GSM8K, IBM Granite 4.2-3b, Megatron, colocated, full fine-tuning |
 | `sft_granite4p2_3b.sh` | Supervised fine-tuning of Granite 4.2-3b with Megatron: Alpaca, or Tulu 3 with sequence packing |
+| `sft_if_granite4p1_3b.sh` | Instruction-following SFT of Granite 4.1-3b-base, WSD schedule; helpers `make_model_dir.sh`, `build_tokenizer.py`, `finalize_export.py`, `soup.py` |
 
 ## Run on an AMD node (MI300X / MI355X)
 
@@ -75,6 +76,46 @@ and the eval loss every 50 steps, and exports Hugging Face weights to `RUN_DIR/e
 
 On 2x MI355X: GSM8K with `TRAIN_BATCH_SIZE=512 MINI_BATCH_SIZE=128` takes about 2.5 minutes a step, and
 held-out accuracy goes from 0.745 to 0.93 in 5 steps (thinking on, 2048-token responses).
+
+### Instruction-following SFT of Granite 4.1-3b-base
+
+`sft_if_granite4p1_3b.sh` trains granite-4.1-3b-base, with Granite 4.2's ChatML chat template, for 2
+epochs on 620,288 instruction-following (IF) examples from the private HF dataset
+`trainstation-project/if-sft-v2` (trainstation-project org). We trained seeds 401, 402 and 403 and
+averaged their weights. `sft_if_data.md` describes how the data was built and how to reuse it.
+
+| Model | IFEval (prompt-strict) | IFBench (prompt-loose) |
+|---|---|---|
+| seed 401 / 402 / 403 | 87.7 / 86.3 / 87.3 | 46.9 / 45.3 / 45.0 |
+| average of the 3 seeds | 87.4 | 46.9 |
+
+Thinking on, mean over 5 samples per prompt, temperature 0.6, top-p 0.95, 32,768-token budget, measured
+with `post_train_eval/instruction_following` (#38).
+
+On one 8x MI355X node:
+
+```bash
+export HF_TOKEN=... WANDB_API_KEY=...   # the token must read the trainstation-project org; or LOGGER=console
+export SKYRL_CACHE_DIR=/mnt/shared/$USER/skyrl-cache RUN_ROOT=/mnt/shared/$USER/runs
+export MODEL_DIR=$RUN_ROOT/models/granite-4.1-3b-base-chatml
+scripts/skyrl/make_model_dir.sh $MODEL_DIR
+sha256sum $MODEL_DIR/SHA256SUMS         # 9427a53d0616b7671f2f3b430cb9235f33105fa8331db44eceb7d3d382cb0cd5
+for s in 401 402 403; do SEED=$s scripts/skyrl/sft_if_granite4p1_3b.sh; done   # about 4.5 h each
+EXP=$RUN_ROOT/sft_if_granite4p1_3b; X=exports/global_step_19384
+for s in 401 402 403; do python -I scripts/skyrl/finalize_export.py $EXP/sft_if_granite4p1_3b_s$s/$X $MODEL_DIR; done
+python -I scripts/skyrl/soup.py $EXP/soup_s401_s402_s403 $EXP/sft_if_granite4p1_3b_s40{1,2,3}/$X/policy
+```
+
+- `make_model_dir.sh` builds the starting checkpoint: base weights, the base tokenizer with ids
+  100256/100257 renamed to `<|im_start|>`/`<|im_end|>`, and granite-4.2-3b's chat template.
+- The script pins the data by revision and sha256, and SkyRL to the `amd-granite` commit plus a
+  warmup-stable-decay (WSD) learning-rate schedule (`patches/skyrl_9ae53500_wsd.patch`). Its training
+  arguments are those of our runs; only paths, run names and the W&B project differ.
+- `finalize_export.py` puts `MODEL_DIR`'s tokenizer and template files back into an export (SkyRL
+  re-saves them), after checking they are functionally identical. Our scored models went through it.
+  `soup.py` averages the weights in fp32 and saves them in the input dtype.
+- GPU training is not bit-exact: a rerun lands within seed noise (single seeds above), not on the exact
+  numbers. Eval reruns of one checkpoint differ by up to about 1.5 points.
 
 ### What differs between AMD and NVIDIA
 

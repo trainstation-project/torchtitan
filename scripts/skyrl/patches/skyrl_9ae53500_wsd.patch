@@ -1,0 +1,48 @@
+diff --git a/skyrl/backends/skyrl_train/distributed/megatron/optimizer.py b/skyrl/backends/skyrl_train/distributed/megatron/optimizer.py
+index 079c455..72bc324 100644
+--- a/skyrl/backends/skyrl_train/distributed/megatron/optimizer.py
++++ b/skyrl/backends/skyrl_train/distributed/megatron/optimizer.py
+@@ -86,8 +86,18 @@ def get_megatron_optimizer_param_scheduler(
+     Get the optimizer parameter scheduler for Megatron.
+     """
+     # TODO: support other schedulers for Megatron
+-    if getattr(config, "scheduler", "constant_with_warmup") != "constant_with_warmup":
+-        raise ValueError("Only constant_with_warmup scheduler is supported for Megatron")
++    # LOCAL PATCH (LM360 sft_ablation, 2026-12-08): "wsd:<decay_frac>:<min_lr_ratio>" = warmup, constant, then a
++    # linear cooldown over the last <decay_frac> of training to <min_lr_ratio> * lr (Megatron's WSD style; Hagele et al.
++    # 2024). "constant_with_warmup" is unchanged.
++    sched = getattr(config, "scheduler", "constant_with_warmup")
++    decay_style, wsd_decay_steps, min_lr = "constant", None, getattr(config, "min_lr", 0.0)
++    if isinstance(sched, str) and sched.startswith("wsd:"):
++        _, frac, ratio = sched.split(":")
++        decay_style = "WSD"
++        wsd_decay_steps = max(1, int(round(float(frac) * num_training_steps)))
++        min_lr = float(ratio) * getattr(config, "lr", 1e-6)
++    elif sched != "constant_with_warmup":
++        raise ValueError("Only constant_with_warmup or wsd:<frac>:<min_ratio> schedulers are supported for Megatron")
+
+     lr_warmup_steps = config.num_warmup_steps
+     if getattr(config, "lr_decay_steps", None) is None:
+@@ -101,18 +111,18 @@ def get_megatron_optimizer_param_scheduler(
+         optimizer,
+         init_lr=getattr(config, "lr_warmup_init", 0.0),
+         max_lr=getattr(config, "lr", 1e-6),
+-        min_lr=getattr(config, "min_lr", 0.0),
++        min_lr=min_lr,
+         lr_warmup_steps=lr_warmup_steps,
+         lr_decay_steps=lr_decay_steps,
+-        lr_decay_style="constant",
++        lr_decay_style=decay_style,
+         start_wd=config.weight_decay,
+         end_wd=config.weight_decay,
+         wd_incr_steps=num_training_steps,
+         wd_incr_style="constant",
+         use_checkpoint_opt_param_scheduler=False,
+         override_opt_param_scheduler=True,
+-        wsd_decay_steps=None,
+-        lr_wsd_decay_style="exponential",
++        wsd_decay_steps=wsd_decay_steps,
++        lr_wsd_decay_style="linear",
+     )
+
+     return opt_param_scheduler
