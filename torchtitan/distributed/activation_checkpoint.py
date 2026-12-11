@@ -321,6 +321,9 @@ class RegionAC(ActivationCheckpointing):
         not currently supported.
         """
 
+        num_layers_no_ac: Annotated[int, tyro.conf.Suppress] = 0
+        """Leave the first N transformer blocks without checkpointing (no recompute)."""
+
         preserve_rng_state: bool = False
         """
         Must remain false. torch_remat requires explicit RecomputeStateHooks for
@@ -364,11 +367,13 @@ class RegionAC(ActivationCheckpointing):
         # regions across all pipeline stages instead of only this model part.
         for layer_id, transformer_block in transformer_blocks:
             assert isinstance(transformer_block, Module)
+            if int(layer_id) < config.num_layers_no_ac:
+                continue
             transformer_block.configure_remat_regions(config.save_regions)
             self._wrap_block(transformer_block, base_fqn=f"layers.{layer_id}")
         logger.info(
             "Applied RegionAC to %d transformer blocks. Save patterns: %s",
-            len(transformer_blocks),
+            sum(int(i) >= config.num_layers_no_ac for i, _ in transformer_blocks),
             config.save_regions or "none",
         )
 
