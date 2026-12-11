@@ -1,0 +1,11 @@
+# Local model registry (machine-specific paths); start from configs/local_models.example.yaml.
+/configs/local_models.yaml
+
+# Upstream scorer files, fetched at pinned commits by scripts/fetch_vendor.py (see vendor/MANIFEST.json).
+/vendor/*
+!/vendor/MANIFEST.json
+
+# Run outputs, downloaded reasoning-parser plugins and the uv environment.
+/runs/
+/plugins/
+/.venv/
