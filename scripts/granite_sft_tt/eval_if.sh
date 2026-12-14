@@ -12,6 +12,10 @@ export SFT_ROOT=${SFT_ROOT:?set SFT_ROOT: a directory on persistent storage for 
 REPO=$(cd "$HERE/../.." && pwd); W=$SFT_ROOT/work
 IFE=$REPO/post_train_eval/instruction_following
 OUT=$1; shift
+# A run with the file <run dir>/EVAL_ELSEWHERE is evaluated by an eval node (EVAL_WORKER=1), not by its driver.
+if [[ -z ${EVAL_WORKER:-} && -f $(dirname "$OUT")/EVAL_ELSEWHERE ]]; then
+  echo "evaluated elsewhere ($(dirname "$OUT")/EVAL_ELSEWHERE)"; exit 0
+fi
 mkdir -p "$OUT"
 export NLTK_DATA=$W/nltk_data HF_HOME=$W/hf UV_CACHE_DIR=${SFT_SCRATCH:-/mnt/nvme/scratch/sft-repro}/uv
 CFG=$IFE/configs/local_models.yaml
