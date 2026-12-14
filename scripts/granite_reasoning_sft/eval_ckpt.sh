@@ -17,6 +17,7 @@
 #      TAG (suffix for a second eval of the same step, e.g. _full: results go to
 #      eval/step-N_full and wandb metrics to aime25_full/*), LIMIT (smoke tests),
 #      WANDB_PROJECT, WANDB_TEAM, TEMPERATURE (1.0), TOP_P (0.95).
+#      SEED (sample i uses SEED+i, default 0; needs a TAG: a repeat eval with new samples, e.g. TAG=_seed5 SEED=5).
 # The defaults are the reference ("final-eval") setting: 131072 context, no output cap,
 # temperature 1.0, top_p 0.95, 5 samples. Any other setting is refused unless it has a TAG,
 # so an untagged eval/step-N directory always holds reference numbers.
@@ -28,7 +29,7 @@ MAX_TOKENS=${MAX_TOKENS-}; CONCURRENCY=${CONCURRENCY:-80}; NUM_SAMPLES=${NUM_SAM
 MAX_MODEL_LEN=${MAX_MODEL_LEN:-131072}
 TEMPERATURE=${TEMPERATURE:-1.0}; TOP_P=${TOP_P:-0.95}
 if [[ -z $TAG && ( $TEMPERATURE != 1.0 || $TOP_P != 0.95 || -n $MAX_TOKENS || $MAX_MODEL_LEN != 131072 \
-      || $NUM_SAMPLES != 5 || -n ${LIMIT:-} ) ]]; then
+      || $NUM_SAMPLES != 5 || -n ${LIMIT:-} || -n ${SEED:-} ) ]]; then
   echo "refusing a non-reference eval without a TAG: temperature $TEMPERATURE, top_p $TOP_P," \
        "max_tokens '$MAX_TOKENS', context $MAX_MODEL_LEN, samples $NUM_SAMPLES, limit '${LIMIT:-}'"
   exit 1
@@ -75,7 +76,7 @@ run_bench() {
   "$SFT_EVAL_PYTHON" -m eval run --benchmarks "$1" --model "$NAME" \
     --base-url "http://127.0.0.1:$PORT/v1" --run-name "step-$STEP$TAG" --output-root "$OUT" \
     --num-samples "$NUM_SAMPLES" --temperature "$TEMPERATURE" --top-p "$TOP_P" \
-    ${MAX_TOKENS:+--max-tokens "$MAX_TOKENS"} --concurrency "$CONCURRENCY" ${LIMIT:+--limit "$LIMIT"}
+    ${MAX_TOKENS:+--max-tokens "$MAX_TOKENS"} --concurrency "$CONCURRENCY" ${LIMIT:+--limit "$LIMIT"} ${SEED:+--seed "$SEED"}
 }
 if [[ -n ${PARALLEL_BENCH:-} ]]; then
   # Long generations are bound by per-stream speed, so run the benchmarks at once.
