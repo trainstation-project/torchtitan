@@ -8,6 +8,10 @@
 #   repro.sh math       4,800 steps, AIME 2025/2026 at steps 1,600 / 3,200 / 4,800      (run math-tt)
 #   repro.sh code       4,800 steps, LiveCodeBench v6 at steps 1,600 / 3,200 / 4,800    (run code-tt)
 #   repro.sh if         seed 401, 19,384 steps, then IFEval and IFBench                 (run if-s401)
+#   repro.sh mix-data   once, before mix: math and code re-rendered in the Granite 4.2 chat format
+#   repro.sh mix        math + code + IF in one run: 10,582 steps, all five benchmarks at steps
+#                       2,000 / 4,000 / 6,000 / 8,000 / 10,582                          (run mix-tt)
+#   repro.sh if-mixrecipe   control: IF alone under the mix recipe, 982 steps, IFEval and IFBench
 #   repro.sh results    the scores found under $SFT_ROOT/runs
 #
 # A run is resumable: after a crash or a node preemption the same command continues from the newest
@@ -76,6 +80,30 @@ case ${1:-} in
     # drive_if.sh trains with stock attention (the documents are short). The run is $NAME-s<seed>.
     SEEDS=${SEEDS:-401} NAME=${NAME:-if} bash "$HERE/drive_if.sh" >> "$SFT_ROOT/logs/${NAME:-if}.drive.log" 2>&1
     ;;
+  mix-data)
+    # One pretokenized file per input file, rendered like the IF data (render42.py); rows over 32,768 tokens
+    # are dropped. The result is checked against the files our run trained on.
+    for d in math:data_math_speciale_k4_v1 code:data_code_pool4_aligned_v2; do
+      [[ -f $W/data42/${d%%:*}/stats.json ]] && continue
+      (. "$HERE/env.sh" && ROCR_VISIBLE_DEVICES= python "$HERE/build_render42.py" \
+        "$W/models/granite-4.1-3b-base-chatml" "$W/${d#*:}" "$W/data42/${d%%:*}")
+    done
+    (cd "$W" && sha256sum -c --quiet "$HERE/env/data42.sha256") && echo "data42 matches env/data42.sha256"
+    ;;
+  mix)
+    need_hipkittens
+    [[ -f $W/data42/math/stats.json && -f $W/data42/code/stats.json ]] || { echo "run first: repro.sh mix-data"; exit 1; }
+    RUN=${RUN:-mix-tt} EVERY=${EVERY:-2000} EVAL_STEPS=${EVAL_STEPS:-"2000 4000 6000 8000 10582"} \
+      bash "$HERE/drive_mix.sh" >> "$SFT_ROOT/logs/${RUN:-mix-tt}.drive.log" 2>&1
+    ;;
+  if-mixrecipe)
+    need_hipkittens
+    [[ -f $W/data42/math/stats.json && -f $W/data42/code/stats.json ]] || { echo "run first: repro.sh mix-data"; exit 1; }
+    RUN=${RUN:-if-mixrecipe}
+    SFT_MIX_DOMAINS=if RUN=$RUN NO_EVAL=1 bash "$HERE/drive_mix.sh" >> "$SFT_ROOT/logs/$RUN.drive.log" 2>&1
+    bash "$HERE/eval_if.sh" "$SFT_ROOT/runs/$RUN/eval-if" "$RUN-step-982:$SFT_ROOT/runs/$RUN/hf/step-982" \
+      >> "$SFT_ROOT/logs/eval-$RUN-step-982.if.log" 2>&1
+    ;;
   results)
     python3 -I - "$SFT_ROOT/runs" <<'PY'
 import glob, json, os, sys
@@ -94,7 +122,7 @@ for f in sorted(glob.glob(f"{root}/*/*/*/*/summary.json") + glob.glob(f"{root}/*
 PY
     ;;
   *)
-    sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac

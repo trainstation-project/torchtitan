@@ -25,6 +25,10 @@ set -euo pipefail
 RUN_DIR=${1:?run dir}; STEP=${2:?step}
 RUN_NAME=$(basename "$RUN_DIR")
 GPU=${GPU:-7}; DP=${DP:-1}; PORT=${PORT:-8107}; TAG=${TAG:-}
+# A run with the file <run_dir>/EVAL_ELSEWHERE is evaluated by an eval node (EVAL_WORKER=1), not by its driver.
+if [[ -z ${EVAL_WORKER:-} && -z $TAG && -f $RUN_DIR/EVAL_ELSEWHERE ]]; then
+  echo "step $STEP of $RUN_NAME is evaluated elsewhere ($RUN_DIR/EVAL_ELSEWHERE)"; exit 0
+fi
 MAX_TOKENS=${MAX_TOKENS-}; CONCURRENCY=${CONCURRENCY:-80}; NUM_SAMPLES=${NUM_SAMPLES:-5}
 MAX_MODEL_LEN=${MAX_MODEL_LEN:-131072}
 TEMPERATURE=${TEMPERATURE:-1.0}; TOP_P=${TOP_P:-0.95}

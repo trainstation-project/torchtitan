@@ -5,6 +5,11 @@ following), moved onto one trainer: TorchTitan with the native Granite model (`t
 #36) and its fast path for 8x MI355X. The data, starting checkpoints, hyperparameters and eval protocols are
 those of the original recipes; only the trainer changes.
 
+On top of them, one run on the three domains together (`mix-tt`), released as
+[trainstation-project/granite-4.1-3b-base-maths_code_if-11.1B](https://huggingface.co/trainstation-project/granite-4.1-3b-base-maths_code_if-11.1B):
+see [Three-domain run](#three-domain-run-mix-tt), and [TOKENIZER.md](TOKENIZER.md) for exactly what was done
+to the tokenizer and the chat format.
+
 `repro.sh` reruns each run with the commands and settings we used.
 
 ## Results
@@ -43,10 +48,12 @@ SRC=<Primus-Turbo checkout> SDK=<ROCm devel packages> bash $S/build_hipkittens.s
 nohup bash $S/repro.sh math &                 # 4,800 steps: about 8.5 h of training plus three evals
 nohup bash $S/repro.sh code &                 # the same on another node
 nohup bash $S/repro.sh if &                   # 19,384 steps: about 2.5 h of training, then the evals
+bash $S/repro.sh mix-data                     # once: math and code in the Granite 4.2 chat format
+nohup bash $S/repro.sh mix &                  # 10,582 steps: about 18 h of training plus five rounds of evals
 bash $S/repro.sh results
 ```
 
-Each run takes all 8 GPUs, so the three runs go one after the other on one node or on three nodes that
+Each run takes all 8 GPUs, so the runs go one after the other on one node or on several nodes that
 share `$SFT_ROOT`. Everything a run needs to continue is under `$SFT_ROOT/runs/<run>`; after a crash or a
 node preemption the same command resumes from the newest checkpoint (model, optimizer, LR schedule and data
 position). On a preemptible node, put the command in `<queue dir>/pending/<name>.sh` and make
@@ -78,6 +85,49 @@ All weights are trained (no adapters); the token embedding stays tied to the out
 model. Code revision of our runs: this folder on top of `main` @ `dcad0bc` merged with #36, #40 (which
 contains #39), #38 and #37.
 
+## Three-domain run (`mix-tt`)
+
+Math, code and instruction following in one run (config `granite_3b_mix_sft`, driver `drive_mix.sh`), with
+the batch, learning rate and schedule of the math/code recipe and every domain in the Granite 4.2 chat format.
+
+| Step | AIME 2025 | AIME 2026 | LiveCodeBench v6 | IFEval prompt-strict | IFBench prompt-loose |
+|---|---|---|---|---|---|
+| 2,000 | 42.0 | 41.3 | 32.1 | 76.1 | 38.7 |
+| 4,000 | 51.3 | 56.0 | 35.7 | 80.2 | 40.8 |
+| 6,000 | 58.7 | 58.0 | 37.1 | 80.9 | 42.1 |
+| 8,000 | 64.0 | 61.3 | 37.7 | 82.9 | 43.1 |
+| 10,582 (released) | 60.7 | 66.7 | 39.4 | 83.5 | 42.2 |
+| single-domain runs above | 58.7 | 63.3 | 38.9 | 87.1 | 45.8 |
+| `if-mixrecipe`: IF alone under this recipe, 982 steps | | | | 82.9 | 42.0 |
+
+Five samples per problem, same eval settings as the single-domain runs. Held-out loss at step 10,400: math
+0.5714, code 0.5110, IF 0.8887 (4 validation steps per domain; the IF number is not computed like `if-s401`'s,
+which scores the whole holdout 64 documents at a time).
+
+Math and code match their single-domain runs. Instruction following is 3 to 4 points lower, and the control
+run `if-mixrecipe` lands in the same place with the IF data alone: the difference comes with the recipe (about
+20 times fewer optimizer steps for the same IF tokens), not with the mixing. In about 2% of IFBench samples of
+the final model the reasoning runs very long and the answer starts with stray `</think>` tokens
+(`gen_stats.py`, `garble_why.py`).
+
+| | |
+|---|---|
+| Starting folder | `work/models/granite-4.1-3b-base-chatml` (the instruction-following run's, see below) |
+| Data | the three sets above. Math and code are re-rendered from their `messages` with the Granite 4.2 chat template into pretokenized rows (`repro.sh mix-data`: `build_render42.py`, checked against `env/data42.sha256`); the IF data already has this format |
+| Rows / tokens after rendering | math 143,756 / 1.681B (5 rows over 32,768 tokens dropped), code 212,118 / 1.644B, IF 620,288 / 0.515B |
+| Tokens trained on per domain | what its own run used: math 5.03B (3.0 passes), code 5.03B (3.1), IF 1.03B (2.0): 45.4% / 45.4% / 9.3% of 11.10B |
+| Mixing | every document is drawn at random from the three domains, with weights that give those token shares over the run, then first-fit packed into rows of 32,768 tokens; no curriculum |
+| Batch | 1,048,576 tokens per step: 4 rows of 32,768 on each of 8 GPUs |
+| Steps | 10,582 |
+| Optimizer | AdamW, betas 0.9 / 0.95, eps 1e-8, weight decay 0.01 |
+| Learning rate | 1e-5, 60 warmup steps, cosine to 1e-6 at the last step |
+| Gradient clipping | global norm 1.0 |
+| Loss | the last assistant turn: reasoning, answer and the closing `<\|im_end\|>` (the `loss_mask` of `render42.py`) |
+| Precision | bf16 autocast, fp32 weights; the export is bf16 |
+| Attention, compile | HipKittens, `torch.compile` (`FAST=1`) |
+| Validation | held-out loss per domain every 200 steps (`DomainValidator`) |
+| Our run | about 18 h on one node, in three segments (pauses at steps 3,600 and 7,200, no other restart). Steps 2,000 to 8,000 were exported from the running checkpoints by `eval_feeder.sh` and all evals ran on a second node (`runs/mix-tt/EVAL_ELSEWHERE`). `repro.sh mix` gets the same checkpoints on one node by pausing every 2,000 steps for the evals |
+
 ## Starting checkpoints, tokenizers and chat formats
 
 Both starting folders hold the unchanged weights of `ibm-granite/granite-4.1-3b-base` @ `dacb9cb9`.
@@ -95,6 +145,9 @@ Both starting folders hold the unchanged weights of `ibm-granite/granite-4.1-3b-
   The folder's `SHA256SUMS` hashes to `9427a53d0616b7671f2f3b430cb9235f33105fa8331db44eceb7d3d382cb0cd5`, and
   `scripts/skyrl/build_tokenizer.py` says why Granite 4.2's own `tokenizer.json` is not used (its pre-tokenizer
   differs). The export copies these files unchanged (`--template keep`, then `scripts/skyrl/finalize_export.py`).
+  The three-domain run starts from this folder too; [TOKENIZER.md](TOKENIZER.md) has the file-by-file changes,
+  the rendered row format, the special tokens that occur in training, and the differences from Granite 4.2's
+  own tokenizer.
 
 ## Environment
 
@@ -124,8 +177,9 @@ to within 0.0005 (table above), and the scores differ by the sample spread.
 
 | File | Purpose |
 |---|---|
-| `repro.sh` | setup, the three runs as we launched them, and a results listing |
+| `repro.sh` | setup, the runs as we launched them, and a results listing |
 | `granite_tt/config_registry.py` | the configs (`--module granite_tt`) |
+| `granite_tt/validate.py` | `DomainValidator`: held-out loss per domain |
 | `granite_tt/data.py` | `DocBatchSFTDataLoader`: a fixed number of documents per step (the SkyRL batch definition), resumable |
 | `env.sh`, `env/` | environment of the trainer: venv setup, pinned versions, data checksums |
 | `prepare_assets.sh` | starting checkpoints and data |
@@ -134,9 +188,15 @@ to within 0.0005 (table above), and the scores differ by the sample spread.
 | `export_native.py` | TorchTitan checkpoint -> HF folder (bf16, base-model tensor names) |
 | `drive_reasoning.sh` | math / code: train, and every 1,600 steps export and evaluate |
 | `drive_if.sh` | IF: train each seed, export, average the weights if there are several, IFEval and IFBench |
+| `drive_mix.sh` | three domains: train, export, evaluate all five benchmarks at the chosen steps |
+| `render42.py`, `build_render42.py`, `check_render42.py` | render `messages` rows in the Granite 4.2 chat format to `input_ids` / `loss_mask`; check against the IF data |
+| `TOKENIZER.md`, `check_tokenizer.py`, `count_special.py` | the tokenizer of the Granite 4.2-format runs; compare it with another tokenizer; count special tokens in training files |
 | `eval_if.sh` | IFEval and IFBench of HF model folders |
+| `eval_feeder.sh` | export and queue evals for a second node while training goes on |
+| `gen_stats.py`, `garble_why.py` | length statistics and corrupted-sample causes of an IF eval run |
 | `queue.sh`, `ensure_queue.sh`, `ensure_driver.sh` | run queue items in order on a preemptible node; restart helpers for a dev pod |
-| `check_data.py`, `check_chat.py`, `cmp_export.py` | CPU checks of the data paths and of an export |
+| `check_data.py`, `check_chat.py`, `check_mix.py`, `cmp_export.py` | CPU checks of the data paths and of an export |
 | `cmp_if_curve.py`, `score_holdout.py`, `cmp_scores.py`, `eta.py` | compare a loss curve with a SkyRL log; score a holdout with plain transformers; progress |
 
-`scripts/granite_reasoning_sft/eval_ckpt.sh` gains `SEED` (a second sample set of a step, as a tagged eval).
+`scripts/granite_reasoning_sft/eval_ckpt.sh` gains `SEED` (a second sample set of a step, as a tagged eval) and,
+like `eval_if.sh`, skips a run that has the file `EVAL_ELSEWHERE` unless it runs on the eval node.
