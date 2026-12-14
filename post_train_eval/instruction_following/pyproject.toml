@@ -1,0 +1,36 @@
+[project]
+name = "post-train-eval-instruction-following"
+version = "0.1.0"
+description = "IFEval and IFBench for post-trained models served by vLLM."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # client for the vLLM OpenAI-compatible server (vLLM itself runs from its own image)
+    "openai>=1.60",
+    "numpy",
+    "pyyaml",
+    "tqdm",
+    # IFBench verifiers and test data, pinned to the commit vendor/ifbench_eval is fetched from
+    "ifbench @ git+https://github.com/allenai/IFBench@488918665d53f867fa908a293769ec6e71e74aec",
+    # dependencies of the vendored IFEval code (upstream instruction_following_eval/requirements.txt)
+    "absl-py",
+    "langdetect",
+    "nltk",
+    "immutabledict",
+]
+
+[project.scripts]
+pte = "pte.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build]
+# The editable install (uv sync) puts vendor/ on sys.path, so the fetched upstream scorers import under their own names.
+dev-mode-dirs = [".", "vendor"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["pte"]
+
+[tool.hatch.metadata]
+allow-direct-references = true

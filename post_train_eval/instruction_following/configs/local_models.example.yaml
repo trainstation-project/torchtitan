@@ -1,0 +1,22 @@
+# Local checkpoints: copy this file to configs/local_models.yaml (gitignored), set local_path to an HF-format dir.
+# These are the settings of our Granite-4.1-3B post-trained checkpoints, one key per thinking mode. Keys must not
+# repeat models.yaml keys. Each run's meta.json records a sha256 of every file in local_path.
+# --gpu-memory-utilization 0.4 is part of the protocol behind our numbers (README, Caveats).
+
+my-ckpt-think:
+  local_path: /path/to/checkpoint
+  vllm_args: [--dtype, bfloat16, --max-model-len, "40960", --gpu-memory-utilization, "0.4",
+              --attention-backend, ROCM_AITER_UNIFIED_ATTN,
+              --reasoning-parser, granite_thinking_parser,
+              --reasoning-parser-plugin, "${PTE_PLUGIN_DIR}/granite-4.2-3b@4e9c275e/granite_thinking_parser.py"]
+  chat_template_kwargs: {enable_thinking: true}
+  sampling: {temperature: 0.6, top_p: 0.95}
+
+my-ckpt-nothink:
+  local_path: /path/to/checkpoint
+  vllm_args: [--dtype, bfloat16, --max-model-len, "40960", --gpu-memory-utilization, "0.4",
+              --attention-backend, ROCM_AITER_UNIFIED_ATTN,
+              --reasoning-parser, granite_thinking_parser,
+              --reasoning-parser-plugin, "${PTE_PLUGIN_DIR}/granite-4.2-3b@4e9c275e/granite_thinking_parser.py"]
+  chat_template_kwargs: {enable_thinking: false}
+  sampling: {temperature: 0.6, top_p: 0.95}

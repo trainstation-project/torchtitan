@@ -1,0 +1,121 @@
+[
+  {
+    "repo": "allenai/IFBench",
+    "commit": "488918665d53f867fa908a293769ec6e71e74aec",
+    "upstream_path": "LICENSE",
+    "local_path": "vendor/ifbench_eval/LICENSE",
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+  },
+  {
+    "repo": "allenai/IFBench",
+    "commit": "488918665d53f867fa908a293769ec6e71e74aec",
+    "upstream_path": "data/sample_output.jsonl",
+    "local_path": "vendor/ifbench_eval/data/sample_output.jsonl",
+    "sha256": "f9ad5227e47b175d91ec18c1b9ae222e71c64c7aaf1696f915e83efc00f62b3a"
+  },
+  {
+    "repo": "allenai/IFBench",
+    "commit": "488918665d53f867fa908a293769ec6e71e74aec",
+    "upstream_path": "evaluation_lib.py",
+    "local_path": "vendor/ifbench_eval/evaluation_lib.py",
+    "sha256": "3c37d11cf10718ec90ca14c5873a8ae7d1b666417a39ded498f835699961b533"
+  },
+  {
+    "repo": "allenai/IFBench",
+    "commit": "488918665d53f867fa908a293769ec6e71e74aec",
+    "upstream_path": "run_eval.py",
+    "local_path": "vendor/ifbench_eval/run_eval.py",
+    "sha256": "0842325428829a6fca8698c707d0822035292463894b57169c5056663d21bf75"
+  },
+  {
+    "repo": "google-research/google-research",
+    "commit": "e6890f85757dd84e27ca6df2dd30651dafad28e0",
+    "upstream_path": "LICENSE",
+    "local_path": "vendor/instruction_following_eval/LICENSE",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  {
+    "repo": "google-research/google-research",
+    "commit": "e6890f85757dd84e27ca6df2dd30651dafad28e0",
+    "upstream_path": "instruction_following_eval/README.md",
+    "local_path": "vendor/instruction_following_eval/README.md",
+    "sha256": "fef3c44408e4b39837af345095ccce7da798853fd60ea94a1de63afa9d3d67b3"
+  },
+  {
+    "repo": "google-research/google-research",
+    "commit": "e6890f85757dd84e27ca6df2dd30651dafad28e0",
+    "upstream_path": "instruction_following_eval/data/input_data.jsonl",
+    "local_path": "vendor/instruction_following_eval/data/input_data.jsonl",
+    "sha256": "67ffeee0fcb87c317c5b08a2de85557b4a7e96ada6178aa645b4954fe4b53d49"
+  },
+  {
+    "repo": "google-research/google-research",
+    "commit": "e6890f85757dd84e27ca6df2dd30651dafad28e0",
+    "upstream_path": "instruction_following_eval/data/input_response_data_gpt4_20231107_145030.jsonl",
+    "local_path": "vendor/instruction_following_eval/data/input_response_data_gpt4_20231107_145030.jsonl",
+    "sha256": "0cff1d1469b774e80296bee20ca696894df35f3c6d6539f2c886d67c07599dcb"
+  },
+  {
+    "repo": "google-research/google-research",
+    "commit": "e6890f85757dd84e27ca6df2dd30651dafad28e0",
+    "upstream_path": "instruction_following_eval/evaluation_lib.py",
+    "local_path": "vendor/instruction_following_eval/evaluation_lib.py",
+    "sha256": "35decc06000718487f44d7deafa6d3f48a8ec0886281edf40162c0265b7d248c"
+  },
+  {
+    "repo": "google-research/google-research",
+    "commit": "e6890f85757dd84e27ca6df2dd30651dafad28e0",
+    "upstream_path": "instruction_following_eval/evaluation_main.py",
+    "local_path": "vendor/instruction_following_eval/evaluation_main.py",
+    "sha256": "e6df07a04d25a0e7134933ba2400c26e0129a243e449c88df55043e583fc4b4a"
+  },
+  {
+    "repo": "google-research/google-research",
+    "commit": "e6890f85757dd84e27ca6df2dd30651dafad28e0",
+    "upstream_path": "instruction_following_eval/instructions.py",
+    "local_path": "vendor/instruction_following_eval/instructions.py",
+    "sha256": "60e086f5342a03ce8e18b64bbcccf86308f523c08aa826707a562150a52f3edf"
+  },
+  {
+    "repo": "google-research/google-research",
+    "commit": "e6890f85757dd84e27ca6df2dd30651dafad28e0",
+    "upstream_path": "instruction_following_eval/instructions_registry.py",
+    "local_path": "vendor/instruction_following_eval/instructions_registry.py",
+    "sha256": "ec92d72c264f6d906978613085db262356174300370a3fffe6fefd5969ce9cfc"
+  },
+  {
+    "repo": "google-research/google-research",
+    "commit": "e6890f85757dd84e27ca6df2dd30651dafad28e0",
+    "upstream_path": "instruction_following_eval/instructions_test.py",
+    "local_path": "vendor/instruction_following_eval/instructions_test.py",
+    "sha256": "e677c190c393162f7733e89ca3b47ae98b6d9e816d800681d6e14ad918128de5"
+  },
+  {
+    "repo": "google-research/google-research",
+    "commit": "e6890f85757dd84e27ca6df2dd30651dafad28e0",
+    "upstream_path": "instruction_following_eval/instructions_util.py",
+    "local_path": "vendor/instruction_following_eval/instructions_util.py",
+    "sha256": "a73797261eee5bf447e279d82a2b700b1bdd3cb1193412dbab1270a85832bc6b"
+  },
+  {
+    "repo": "google-research/google-research",
+    "commit": "e6890f85757dd84e27ca6df2dd30651dafad28e0",
+    "upstream_path": "instruction_following_eval/instructions_util_test.py",
+    "local_path": "vendor/instruction_following_eval/instructions_util_test.py",
+    "sha256": "e8e17d434e074c6e2ad997334f4d743b3cafe0abf15cca46d4cf97b94d67ccfe"
+  },
+  {
+    "repo": "google-research/google-research",
+    "commit": "e6890f85757dd84e27ca6df2dd30651dafad28e0",
+    "upstream_path": "instruction_following_eval/requirements.txt",
+    "local_path": "vendor/instruction_following_eval/requirements.txt",
+    "sha256": "1b1716c9ac21b9cc2bd0d7354ed8f7b6982ccf35598529601a7c08508acec94a"
+  },
+  {
+    "repo": "google-research/google-research",
+    "commit": "e6890f85757dd84e27ca6df2dd30651dafad28e0",
+    "upstream_path": "instruction_following_eval/run.sh",
+    "local_path": "vendor/instruction_following_eval/run.sh",
+    "sha256": "2025ec7289bf952b09e1f568737fc341c3de4224aca75dbee162e85913c07449"
+  }
+]
