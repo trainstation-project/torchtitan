@@ -30,7 +30,7 @@ RUN_DIR=$SFT_ROOT/runs/$RUN; LOG=$SFT_ROOT/logs/$RUN.log
 mkdir -p "$RUN_DIR" "$SFT_ROOT/logs"
 echo $$ > "$RUN_DIR/run.pid"   # stop.sh ends this process and the trainer under it
 cd "$TT_REPO"
-{ echo "=== $(date -u +%FT%TZ) launch: gpus $GPUS module $MODULE config $CONFIG args: $*"; env | grep -E "^(TT_|SFT_|HIPKITTENS|TORCHINDUCTOR_COORD|PYTORCH_)" | sort; git -C "$TT_REPO" log --oneline -1; } >> "$LOG"
+{ echo "=== $(date -u +%FT%TZ) launch: gpus $GPUS module $MODULE config $CONFIG args: $*"; env | grep -E "^(TT_|SFT_|HIPKITTENS|TORCHINDUCTOR_COORD|PYTORCH_)" | sort; git -C "$TT_REPO" log --oneline -1 2> /dev/null || echo "(not a git checkout)"; } >> "$LOG"
 PORT=$((29700 + ${GPUS%%,*}))
 python -m torch.distributed.run \
     --nnodes=1 --nproc_per_node="$NGPU" --rdzv-id "tt-$RUN" --rdzv_backend c10d --rdzv_endpoint="127.0.0.1:$PORT" \
