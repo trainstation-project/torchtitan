@@ -140,6 +140,7 @@ class _BalancedPacker:
         import grain.python as grain
 
         self.g, self.world, self.rank, self.cap = window_steps, world, rank, context.num_tokens_per_batch
+        self.seed, self.window = seed, 0
         # Every rank reads the whole stream (dp_world_size=1): packing is global, then each rank keeps its row.
         policy = DatasetIterationPolicy(
             seed=seed, shuffle=True, repeat=True, dp_rank=0, dp_world_size=1, streaming_shuffle_buffer_size=1
@@ -179,7 +180,12 @@ class _BalancedPacker:
         # Attention costs as much per token as the rest of a Granite-3B layer at ~30K tokens.
         cost = {r: sum(n + n * n / 30000.0 for n in (len(docs[i].input_ids) for i in rows[r])) for r in keep}
         keep.sort(key=lambda r: (-cost[r], r))
-        for s in range(g):  # step s: the next world rows by cost; this rank keeps one
+        # Each step gets world consecutive rows by cost, so the ranks of a step have similar cost. The steps run
+        # in a random order: in cost order every window would go from long to short documents. The order is
+        # seeded by the window, so every rank draws the same one.
+        order = np.random.default_rng((self.seed, self.window)).permutation(g)
+        self.window += 1
+        for s in order:  # this rank keeps one row of each step
             self.steps.append([docs[i] for i in rows[keep[s * world + self.rank]]])
 
     def next(self) -> list[TextSequence]:
@@ -205,7 +211,8 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
     document while another gets short ones, and every rank waits for the slowest. Here every rank reads the same
     shuffled stream and runs the same deterministic packing, then keeps its own row: the documents of
     ``window_steps`` x ``dp_world_size`` rows are packed by first-fit decreasing, the rows are sorted by cost
-    (sum of n + n^2 / 30000 over their documents) and dealt ``dp_world_size`` at a time, one step each.
+    (sum of n + n^2 / 30000 over their documents) and dealt ``dp_world_size`` at a time, one step each, the steps
+    of a window in a random order (the same on every rank).
     Positions restart at every document, so neither attention nor a label crosses documents. Packing runs in a
     spawned process (in a thread it holds the GIL against training). Not resumable (``state_dict`` is empty).
     """
