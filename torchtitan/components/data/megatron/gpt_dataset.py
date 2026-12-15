@@ -237,6 +237,24 @@ class GPTDataset(torch.utils.data.Dataset):
 
         return {"text": sample}
 
+    def document_lengths(self, idx: int) -> np.ndarray:
+        """Token counts of the document pieces that make up sample ``idx``, in
+        order (they sum to ``sequence_length + 1``). Read from the index alone:
+        no tokens are loaded. Matches ``__getitem__`` without FIM."""
+        idx = self.shuffle_index[idx]
+        doc_index_beg, doc_index_beg_offset = self.sample_index[idx]
+        doc_index_end, doc_index_end_offset = self.sample_index[idx + 1]
+        if doc_index_beg == doc_index_end:
+            return np.array(
+                [doc_index_end_offset - doc_index_beg_offset + 1], dtype=np.int64
+            )
+        lengths = self.indexed_dataset.sequence_lengths[
+            self.document_index[doc_index_beg : doc_index_end + 1]
+        ].astype(np.int64)
+        lengths[0] -= doc_index_beg_offset
+        lengths[-1] = doc_index_end_offset + 1
+        return lengths
+
     @staticmethod
     def is_multimodal() -> bool:
         return False

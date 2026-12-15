@@ -10,13 +10,14 @@ from .concatenated_dataset import ConcatenatedDataset
 from .gpt_dataset import GPTDataset
 from .indexed_dataset import MMapIndexedDataset, MMapIndexedDatasetBuilder
 from .loader import MegatronDataLoader
-from .sampler import MegatronBatchSampler
+from .sampler import CostBalancedBatchSampler, MegatronBatchSampler
 from .utils import compile_helpers, Split
 
 __all__ = [
     "build",
     "compile_helpers",
     "ConcatenatedDataset",
+    "CostBalancedBatchSampler",
     "GPTDataset",
     "MegatronBatchSampler",
     "MegatronDataLoader",

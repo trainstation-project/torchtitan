@@ -23,6 +23,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
+import numpy as np
 import torch
 import tyro
 
@@ -35,7 +36,7 @@ from .blended_dataset import BlendedDataset
 from .builder import build
 from .concatenated_dataset import ConcatenatedDataset
 from .gpt_dataset import GPTDataset
-from .sampler import MegatronBatchSampler
+from .sampler import CostBalancedBatchSampler, MegatronBatchSampler
 from .utils import Split
 
 __all__ = ["MegatronDataLoader"]
@@ -58,12 +59,35 @@ def _fingerprint(
     return dataset.unique_description_hash
 
 
+class _DocumentPositions(torch.utils.data.Dataset):
+    """A Megatron dataset whose samples also carry ``positions``: each token's
+    position in its document piece, restarting at 0 at every piece."""
+
+    def __init__(
+        self, dataset: BlendedDataset | ConcatenatedDataset | GPTDataset
+    ) -> None:
+        self.dataset = dataset
+
+    def __len__(self) -> int:
+        return len(self.dataset)
+
+    def __getitem__(self, idx: int) -> dict[str, Any]:
+        lengths = self.dataset.document_lengths(idx)
+        starts = np.cumsum(lengths) - lengths
+        positions = np.arange(int(lengths.sum()), dtype=np.int64) - np.repeat(
+            starts, lengths
+        )
+        return {**self.dataset[idx], "positions": positions}
+
+
 class MegatronDataLoader(BaseDataLoader):
     """Megatron ``.bin``/``.idx`` token data with lm-engine's sample order.
 
     Each sample is ``sequence_length + 1`` tokens drawn across document
     boundaries (Megatron's concat-then-split), shifted into input and labels.
-    A sample is one causal attention segment, as in lm-engine.
+    A sample is one causal attention segment, as in lm-engine, or with
+    ``document_masking`` one segment per document piece; ``balance_window``
+    then evens out the attention cost across data-parallel ranks.
 
     ``num_train_tokens`` is the run's global token budget
     (``training.steps * num_tokens_per_train_step``); it sizes the index when
@@ -115,6 +139,18 @@ class MegatronDataLoader(BaseDataLoader):
         repeat: Annotated[bool, tyro.conf.Suppress] = True
         """Restart from the first sample after the last one; False stops."""
 
+        document_masking: bool = False
+        """Restart positions at every document in a sample, so attention stays
+        within documents (a label still crosses into the next document, as in
+        Megatron without ``eod_mask_loss``). False keeps one causal segment per
+        sample, as lm-engine."""
+
+        balance_window: int = 0
+        """With ``document_masking``, the global micro-batches whose samples are
+        regrouped so that every rank gets about the same attention cost in each
+        micro-batch (``CostBalancedBatchSampler``, cost from ``sample_cost``).
+        0 keeps the sample order."""
+
         def __post_init__(self) -> None:
             BaseDataLoader.Config.__post_init__(self)
             if not self.data_paths:
@@ -136,6 +172,23 @@ class MegatronDataLoader(BaseDataLoader):
             ):
                 if not 0.0 <= rate <= 1.0:
                     raise ValueError(f"{name} must be in [0, 1], got {rate}")
+            if self.document_masking and self.fim_rate > 0:
+                raise ValueError(
+                    "document_masking takes document boundaries from the index, "
+                    "which FIM moves; use one or the other"
+                )
+            if self.document_masking and self.max_num_documents is not None:
+                raise ValueError(
+                    "document_masking gives a varying number of documents per "
+                    "sample; leave max_num_documents unset"
+                )
+            if self.balance_window < 0:
+                raise ValueError("balance_window must be non-negative")
+            if self.balance_window > 0 and not self.document_masking:
+                raise ValueError(
+                    "balance_window needs document_masking: without it every "
+                    "sample costs the same"
+                )
 
     def __init__(
         self,
@@ -246,24 +299,54 @@ class MegatronDataLoader(BaseDataLoader):
                 f"fewer than one global batch of {self._samples_per_global_batch}"
             )
 
+    def sample_cost(self, idx: int) -> float:
+        """Attention cost of sample ``idx`` with document masking: the sum of
+        ``n**2`` over its document pieces of ``n`` tokens, to which causal
+        attention FLOPs are proportional. The rest of the model costs the same
+        on every rank, since every sample has ``sequence_length + 1`` tokens and
+        every rank gets ``micro_batch_size`` samples, so it does not enter the
+        balance and no exchange rate between the two is needed."""
+        lengths = self._dataset.document_lengths(idx).astype(np.float64)
+        return float(np.sum(lengths * lengths))
+
+    def _batch_sampler(self) -> MegatronBatchSampler | CostBalancedBatchSampler:
+        if self._config.balance_window > 0:
+            return CostBalancedBatchSampler(
+                total_samples=len(self._dataset),
+                consumed_samples=self._consumed_samples,
+                micro_batch_size=self._micro_batch_size,
+                num_replicas=self._dp_world_size,
+                rank=self._dp_rank,
+                window=self._config.balance_window,
+                cost=self.sample_cost,
+                seed=self._config.seed,
+            )
+        return MegatronBatchSampler(
+            total_samples=len(self._dataset),
+            consumed_samples=self._consumed_samples,
+            micro_batch_size=self._micro_batch_size,
+            num_replicas=self._dp_world_size,
+            rank=self._dp_rank,
+        )
+
     def _batches(self) -> Iterator[TrainerBatch]:
         sequence_length = self._config.sequence_length
-        # Every sample restarts at position 0: one causal segment per sample.
+        # Without document masking every sample restarts at position 0: one
+        # causal segment per sample.
         positions_T = torch.arange(sequence_length, dtype=torch.int64).repeat(
             self._micro_batch_size
         )
         if HAS_PIN_MEMORY:
             positions_T = positions_T.pin_memory()
+        dataset = (
+            _DocumentPositions(self._dataset)
+            if self._config.document_masking
+            else self._dataset
+        )
         while True:
             dataloader = torch.utils.data.DataLoader(
-                self._dataset,
-                batch_sampler=MegatronBatchSampler(
-                    total_samples=len(self._dataset),
-                    consumed_samples=self._consumed_samples,
-                    micro_batch_size=self._micro_batch_size,
-                    num_replicas=self._dp_world_size,
-                    rank=self._dp_rank,
-                ),
+                dataset,
+                batch_sampler=self._batch_sampler(),
                 num_workers=self._config.num_workers,
                 pin_memory=HAS_PIN_MEMORY,
             )
@@ -271,6 +354,8 @@ class MegatronDataLoader(BaseDataLoader):
                 tokens_BS1 = batch["text"]
                 input_T = tokens_BS1[:, :-1].flatten()
                 labels_T = tokens_BS1[:, 1:].flatten()
+                if self._config.document_masking:
+                    positions_T = batch["positions"][:, :-1].flatten()
                 # Counted when handed to the trainer (not when prefetched), so a
                 # checkpoint resumes at the next unseen global batch.
                 self._consumed_samples += self._samples_per_global_batch

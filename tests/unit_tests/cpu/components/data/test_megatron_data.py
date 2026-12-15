@@ -28,6 +28,7 @@ from torch.testing._internal.distributed._tensor.common_dtensor import (
 from torchtitan.components.data.megatron import (
     build,
     compile_helpers,
+    CostBalancedBatchSampler,
     MegatronBatchSampler,
     MegatronDataLoader,
     MMapIndexedDataset,
@@ -662,6 +663,227 @@ def test_fim_rate_zero_leaves_samples_unchanged(tmp_path) -> None:
     dataset = _build_fim(tmp_path, fim_rate=0.0, fim_spm_rate=0.5)
     sample = dataset[0]["text"]
     assert not {2, 3, 4, 5} & set(sample.tolist())
+
+
+# ------------------------------------------------ document masking and cost balancing
+
+
+def _varied_documents(num_documents: int) -> list[np.ndarray]:
+    """Like ``_numbered_documents`` but with lengths 1 to 23."""
+    return [
+        np.arange(1 + (d * 7) % 23, dtype=np.int64) + d * _DOC_STRIDE
+        for d in range(num_documents)
+    ]
+
+
+def _pieces(text: np.ndarray) -> list[int]:
+    """Lengths of the runs of consecutive tokens: the document pieces of a
+    sample of numbered documents."""
+    breaks = np.flatnonzero(text[1:] != text[:-1] + 1) + 1
+    return np.diff(np.concatenate(([0], breaks, [len(text)]))).tolist()
+
+
+def _build_varied(tmp_path, *, blend_of=None, sequence_length=16):
+    prefixes = [str(tmp_path / "varied1"), str(tmp_path / "varied2")]
+    for i, prefix in enumerate(prefixes):
+        if not os.path.exists(get_idx_path(prefix)):
+            _write(prefix, _varied_documents(60 + 20 * i))
+    blend = [prefixes[0]] if blend_of is None else blend_of(*prefixes)
+    return build(
+        sizes=[40, 0, 0],
+        sequence_length=sequence_length,
+        blend=blend,
+        split="100,0,0",
+        path_to_cache=str(tmp_path / "cache"),
+        tokenizer=None,
+        node_uses_local_storage=False,
+        random_seed=3,
+    )[0]
+
+
+@pytest.mark.parametrize(
+    "blend_of",
+    [None, lambda p1, p2: [p1, p2], lambda p1, p2: ["30", p1, "70", p2]],
+    ids=["gpt", "concatenated", "blended"],
+)
+def test_document_lengths_match_sample_tokens(tmp_path, blend_of) -> None:
+    dataset = _build_varied(tmp_path, blend_of=blend_of)
+    for i in range(len(dataset)):
+        text = dataset[i]["text"]
+        lengths = dataset.document_lengths(i)
+        assert lengths.sum() == len(text) == 17
+        assert lengths.tolist() == _pieces(text)
+
+
+def _varied_loader(tmp_path, **overrides) -> MegatronDataLoader:
+    prefix = str(tmp_path / "varied1")
+    if not os.path.exists(get_idx_path(prefix)):
+        _write(prefix, _varied_documents(60))
+    fields = dict(
+        data_paths=[prefix],
+        sequence_length=16,
+        num_samples=48,
+        split="100,0,0",
+        data_cache_path=str(tmp_path / "cache"),
+        num_workers=0,
+        document_masking=True,
+    )
+    fields.update(overrides)
+    dp_world_size = fields.pop("dp_world_size", 1)
+    dp_rank = fields.pop("dp_rank", 0)
+    return MegatronDataLoader.Config(**fields).build(
+        dp_world_size=dp_world_size,
+        dp_rank=dp_rank,
+        tokenizer=None,
+        max_context_length=16,
+        num_tokens_per_batch=16,
+    )
+
+
+def test_loader_document_masking_restarts_positions(tmp_path) -> None:
+    loader = _varied_loader(tmp_path)
+    iterator = iter(loader)
+    for _ in range(10):
+        batch = next(iterator)
+        tokens = batch["input"].numpy()
+        positions = batch["positions"].numpy()
+        starts = np.concatenate(([0], np.cumsum(_pieces(tokens))[:-1]))
+        expected = np.arange(len(tokens)) - np.repeat(starts, _pieces(tokens))
+        np.testing.assert_array_equal(positions, expected)
+        # Pieces after the first start at their document's first token.
+        np.testing.assert_array_equal(
+            positions[starts[0] + _pieces(tokens)[0] :],
+            tokens[starts[0] + _pieces(tokens)[0] :] % _DOC_STRIDE,
+        )
+
+
+def _all_micro_batches(sampler_of, num_replicas: int) -> list[list[list[int]]]:
+    per_rank = [list(sampler_of(rank)) for rank in range(num_replicas)]
+    return [list(step) for step in zip(*per_rank)]
+
+
+def test_cost_balanced_sampler_keeps_each_windows_samples() -> None:
+    def balanced(rank):
+        return CostBalancedBatchSampler(
+            total_samples=50,
+            consumed_samples=0,
+            micro_batch_size=2,
+            num_replicas=3,
+            rank=rank,
+            window=4,
+            cost=lambda i: float((i * 37) % 11),
+            seed=0,
+        )
+
+    def plain(rank):
+        return MegatronBatchSampler(
+            total_samples=50,
+            consumed_samples=0,
+            micro_batch_size=2,
+            num_replicas=3,
+            rank=rank,
+        )
+
+    got, ref = _all_micro_batches(balanced, 3), _all_micro_batches(plain, 3)
+    # 50 samples, global batch 6: 8 micro-batches in windows of 4 and 4.
+    assert len(got) == len(ref) == 8
+    for w in range(0, 8, 4):
+        window = sorted(i for mb in got[w : w + 4] for r in mb for i in r)
+        assert window == sorted(i for mb in ref[w : w + 4] for r in mb for i in r)
+    assert all(len(r) == 2 for mb in got for r in mb)
+
+
+def test_cost_balanced_sampler_evens_out_replicas() -> None:
+    # Sample i costs 100 every 8th sample and 1 otherwise: in sample order every
+    # micro-batch of 8 replicas has exactly one expensive sample.
+    def cost(i):
+        return 100.0 if i % 8 == 0 else 1.0
+
+    def worst(sampler_of):
+        total = 0.0
+        for mb in _all_micro_batches(sampler_of, 8):
+            total += max(sum(cost(i) for i in r) for r in mb)
+        return total
+
+    def balanced(rank):
+        return CostBalancedBatchSampler(
+            total_samples=64,
+            consumed_samples=0,
+            micro_batch_size=1,
+            num_replicas=8,
+            rank=rank,
+            window=8,
+            cost=cost,
+            seed=0,
+        )
+
+    def plain(rank):
+        return MegatronBatchSampler(
+            total_samples=64,
+            consumed_samples=0,
+            micro_batch_size=1,
+            num_replicas=8,
+            rank=rank,
+        )
+
+    # Every micro-batch waits for its slowest replica: 8 x 100 in sample order,
+    # 1 x 100 + 7 x 1 once the expensive samples share a micro-batch.
+    assert worst(plain) == 800.0
+    assert worst(balanced) == 107.0
+
+
+def test_cost_balanced_sampler_resumes_mid_window() -> None:
+    def sampler(consumed):
+        return CostBalancedBatchSampler(
+            total_samples=40,
+            consumed_samples=consumed,
+            micro_batch_size=1,
+            num_replicas=2,
+            rank=1,
+            window=5,
+            cost=lambda i: float((i * 13) % 7),
+            seed=5,
+        )
+
+    full = list(sampler(0))
+    assert list(sampler(6)) == full[3:]
+    with pytest.raises(ValueError, match="multiple of the global batch"):
+        sampler(3)
+
+
+def test_loader_balance_window_resumes_at_next_batch(tmp_path) -> None:
+    loader = _varied_loader(tmp_path, balance_window=4, dp_world_size=2, dp_rank=1)
+    iterator = iter(loader)
+    for _ in range(5):
+        next(iterator)
+    state = loader.state_dict()
+    expected = next(iterator)
+
+    resumed = _varied_loader(tmp_path, balance_window=4, dp_world_size=2, dp_rank=1)
+    resumed.load_state_dict(state)
+    actual = next(iter(resumed))
+    torch.testing.assert_close(actual["input"], expected["input"])
+    torch.testing.assert_close(actual["positions"], expected["positions"])
+
+
+def test_loader_sample_cost_is_attention_of_document_pieces(tmp_path) -> None:
+    loader = _varied_loader(tmp_path, balance_window=4)
+    for idx in range(8):
+        lengths = loader._dataset.document_lengths(idx)
+        assert lengths.sum() == 17  # sequence_length + 1
+        assert loader.sample_cost(idx) == float((lengths * lengths).sum())
+
+
+def test_loader_document_masking_config_validation() -> None:
+    base = dict(data_paths=["a"], sequence_length=8, num_samples=4)
+    with pytest.raises(ValueError, match="needs document_masking"):
+        MegatronDataLoader.Config(**base, balance_window=4)
+    with pytest.raises(ValueError, match="FIM"):
+        MegatronDataLoader.Config(**base, document_masking=True, fim_rate=0.5)
+    with pytest.raises(ValueError, match="max_num_documents"):
+        MegatronDataLoader.Config(**base, document_masking=True, max_num_documents=8)
+    with pytest.raises(ValueError, match="balance_window"):
+        MegatronDataLoader.Config(**base, document_masking=True, balance_window=-1)
 
 
 # ------------------------------------------------ multi-rank

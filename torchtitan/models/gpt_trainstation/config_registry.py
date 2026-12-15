@@ -332,6 +332,9 @@ def gpt_trainstation_4b_128k(
     - ``--dataloader.data_paths``: Megatron prefixes tokenized with the
       kimi-k3-d1 tokenizer, packed across documents into 128K samples (one
       causal segment each, as in pretraining).
+    - ``--dataloader.document_masking``: attention within documents instead;
+      add ``--dataloader.balance_window 32`` so the ranks of each micro-batch
+      get samples of similar attention cost.
 
     One 128K sequence per GPU and micro-batch, 32 sequences (4M tokens) per
     step. torch.compile, FSDP keeps parameters unsharded between forward and

@@ -7,6 +7,9 @@
 
 from __future__ import annotations
 
+import bisect
+
+import numpy as np
 import torch
 
 from .gpt_dataset import GPTDataset
@@ -35,3 +38,12 @@ class ConcatenatedDataset(torch.utils.data.ConcatDataset):
                 for dataset in datasets
             ]
         )
+
+    def document_lengths(self, idx: int) -> np.ndarray:
+        """Token counts of the document pieces of sample ``idx`` (see
+        ``GPTDataset.document_lengths``)."""
+        dataset_idx = bisect.bisect_right(self.cumulative_sizes, idx)
+        if dataset_idx > 0:
+            idx -= self.cumulative_sizes[dataset_idx - 1]
+        subset = self.datasets[dataset_idx]
+        return subset.dataset.document_lengths(subset.indices[idx])
