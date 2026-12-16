@@ -1,0 +1,10 @@
+# Milestone checkpoints: trainstation_quick plus lettered 5-shot MMLU, the
+# format labs report. Generative milestone benchmarks (GSM8K and MATH exact
+# match, HumanEval and MBPP pass@k, BBH, ...) need generation and run on the
+# checkpoint converted to Hugging Face format; see README.md.
+group: trainstation_full
+task:
+  - trainstation_quick
+  - trainstation_mmlu
+metadata:
+  version: 1
