@@ -11,7 +11,7 @@
 #   CKPT             (required) DCP step folder of the starting checkpoint (absolute path)
 #   HIPKITTENS_LIB   (required) Primus-Turbo extension with the HipKittens attention ops
 #   BLEND            blend file of "<weight> <prefix>" lines
-#                    (default scripts/gpt_trainstation/blends/phase1-32k-d60-l40.txt)
+#                    (default scripts/gpt_trainstation/blends/phase1-32k-d80-l20.txt)
 #   DATA_ROOT        local copy of the data-v1-1 bucket: msc://data-v1-1/... prefixes are read
 #                    from $DATA_ROOT/... instead (unset reads msc:// through multi-storage-client)
 #   DATA_CACHE_PATH  sample index cache (default ./outputs/megatron-cache/<blend name>)
@@ -29,7 +29,7 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
-BLEND="${BLEND:-scripts/gpt_trainstation/blends/phase1-32k-d60-l40.txt}"
+BLEND="${BLEND:-scripts/gpt_trainstation/blends/phase1-32k-d80-l20.txt}"
 NAME="$(basename "${BLEND}" .txt)"
 PREFIXES="$(awk '{print $2}' "${BLEND}")"
 if [[ -n "${DATA_ROOT:-}" ]]; then
