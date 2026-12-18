@@ -30,6 +30,7 @@ from torchtitan.models.gpt_trainstation.config_registry import (
     mup_adamw_optimizer,
 )
 from torchtitan.models.gpt_trainstation.trainer import (
+    causal_attention_pairs,
     GptTrainstationMuPTrainer,
     GptTrainstationTrainer,
 )
@@ -574,3 +575,9 @@ def test_4b_midtrain_32k_matches_4b_at_32k() -> None:
     model = config.model_spec.model
     assert len(model.layers) == 32 and model.vocab_size == 162816
     assert config.checkpoint.initial_load_model_only
+
+
+def test_causal_attention_pairs_counts_each_document_piece() -> None:
+    # Two packed rows of 8: documents of 3 and 5, then one of 8.
+    positions_T = torch.tensor([0, 1, 2, 0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 5, 6, 7])
+    assert causal_attention_pairs(positions_T) == 3 * 4 // 2 + 5 * 6 // 2 + 8 * 9 // 2
