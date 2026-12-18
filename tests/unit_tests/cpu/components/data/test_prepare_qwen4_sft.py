@@ -128,7 +128,23 @@ def test_json_string_tool_calls():
         ],
     }
     tools = [{"type": "function", "function": {"name": "bash"}}]
-    for row in ({**record, "tools": json.dumps(tools)}, record):
+    # The same conversation as a vLLM pair: OpenAI replies carry arguments as a JSON string.
+    vllm = {
+        "request": {"messages": record["messages"][:1], "reasoning_effort": "high"},
+        "response": {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "reasoning": "look",
+                        "tool_calls": [call],
+                    }
+                }
+            ]
+        },
+    }
+    for row in ({**record, "tools": json.dumps(tools)}, record, vllm):
         rows, counts = tokenize_rows([row], _ByteTokenizer(), tools=tools)
         assert counts == {"kept (effort high)": 1}
         ids, mask = rows[0]

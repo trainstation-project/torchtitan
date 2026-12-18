@@ -68,17 +68,11 @@ def _to_conversation(row: dict[str, Any]) -> tuple[list[dict], list | None, str 
     if "request" in row:
         request = row["request"]
         reply = dict(row["response"]["choices"][0]["message"])
-        message = {"role": "assistant", "content": reply.get("content") or ""}
-        reasoning = reply.get("reasoning_content") or reply.get("reasoning")
-        if reasoning:
-            message["reasoning_content"] = reasoning
-        if reply.get("tool_calls"):
-            message["tool_calls"] = reply["tool_calls"]
-        return (
-            list(request["messages"]) + [message],
-            request.get("tools"),
-            request.get("reasoning_effort"),
+        reply["content"] = reply.get("content") or ""
+        reply["reasoning_content"] = reply.get("reasoning_content") or reply.get(
+            "reasoning"
         )
+        row = {**request, "messages": list(request["messages"]) + [reply]}
     if "messages" in row:
         return (
             [_load_message(m) for m in row["messages"] if m.get("role") in _ROLES],
@@ -104,7 +98,9 @@ def _load_message(message: dict) -> dict:
     ``arguments`` when they are JSON strings (the template reads ``arguments``
     as a dict)."""
     message = {k: message[k] for k in _MESSAGE_FIELDS if message.get(k) is not None}
-    if "tool_calls" in message:
+    if not message.get("tool_calls"):
+        message.pop("tool_calls", None)
+    else:
         tool_calls = []
         for call in _maybe_json(message["tool_calls"]):
             call = dict(call)
