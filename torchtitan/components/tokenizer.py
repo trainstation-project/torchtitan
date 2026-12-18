@@ -20,6 +20,44 @@ from torchtitan.config import Configurable
 logger = logging.getLogger(__name__)
 
 
+def chat_template_environment(extensions: Sequence[Any] = ()) -> Any:
+    """The Jinja environment chat templates are rendered in, with the settings,
+    globals and filters of Hugging Face's ``apply_chat_template``. ``extensions``
+    are added to ``jinja2.ext.loopcontrols``."""
+    import json
+
+    import jinja2
+    import jinja2.ext
+    import jinja2.sandbox
+
+    def raise_exception(msg):
+        raise jinja2.exceptions.TemplateError(msg)
+
+    def tojson(x, ensure_ascii=False, indent=None, separators=None, sort_keys=False):
+        return json.dumps(
+            x,
+            ensure_ascii=ensure_ascii,
+            indent=indent,
+            separators=separators,
+            sort_keys=sort_keys,
+        )
+
+    def strftime_now(fmt):
+        from datetime import datetime
+
+        return datetime.now().strftime(fmt)
+
+    env = jinja2.sandbox.ImmutableSandboxedEnvironment(
+        trim_blocks=True,
+        lstrip_blocks=True,
+        extensions=[jinja2.ext.loopcontrols, *extensions],
+    )
+    env.globals["raise_exception"] = raise_exception
+    env.globals["strftime_now"] = strftime_now
+    env.filters["tojson"] = tojson
+    return env
+
+
 class BaseTokenizer(ABC, Configurable):
     @dataclass(kw_only=True, slots=True)
     class Config(Configurable.Config):
@@ -46,40 +84,7 @@ class BaseTokenizer(ABC, Configurable):
 
     def set_chat_template(self, template: str) -> None:
         """Compile and store a Jinja chat template."""
-        import json
-
-        import jinja2
-        import jinja2.ext
-        import jinja2.sandbox
-
-        def raise_exception(msg):
-            raise jinja2.exceptions.TemplateError(msg)
-
-        def tojson(
-            x, ensure_ascii=False, indent=None, separators=None, sort_keys=False
-        ):
-            return json.dumps(
-                x,
-                ensure_ascii=ensure_ascii,
-                indent=indent,
-                separators=separators,
-                sort_keys=sort_keys,
-            )
-
-        def strftime_now(fmt):
-            from datetime import datetime
-
-            return datetime.now().strftime(fmt)
-
-        env = jinja2.sandbox.ImmutableSandboxedEnvironment(
-            trim_blocks=True,
-            lstrip_blocks=True,
-            extensions=[jinja2.ext.loopcontrols],
-        )
-        env.globals["raise_exception"] = raise_exception
-        env.globals["strftime_now"] = strftime_now
-        env.filters["tojson"] = tojson
-        self._chat_template = env.from_string(template)
+        self._chat_template = chat_template_environment().from_string(template)
 
     def apply_chat_template(
         self, messages: Sequence[Mapping[str, Any]], **kwargs
