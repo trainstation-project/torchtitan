@@ -23,6 +23,7 @@ from torchtitan.models.gpt_trainstation.config_registry import (
     gpt_trainstation_2b,
     gpt_trainstation_4b,
     gpt_trainstation_4b_128k,
+    gpt_trainstation_4b_midtrain_32k,
     gpt_trainstation_4b_sft,
     gpt_trainstation_debugmodel,
     gpt_trainstation_debugmodel_megatron,
@@ -560,3 +561,16 @@ def test_4b_sft_is_the_128k_setup_on_pretokenized_chat_data() -> None:
         assert getattr(sft, field) == getattr(base, field)
     assert sft.model_spec.model.vocab_size == base.model_spec.model.vocab_size == 162816
     assert sft.training.max_context_length == 131072
+
+
+def test_4b_midtrain_32k_matches_4b_at_32k() -> None:
+    config = gpt_trainstation_4b_midtrain_32k()
+    assert config.training.max_context_length == 32768
+    assert config.dataloader.sequence_length == 32768
+    # Four 32K samples per GPU and micro-batch, 128 per step (4M tokens).
+    assert config.training.num_tokens_per_microbatch_per_dp_rank == 4 * 32768
+    assert config.training.num_tokens_per_train_step == 128 * 32768
+    # Same model as the 4b checkpoint: only the context length differs.
+    model = config.model_spec.model
+    assert len(model.layers) == 32 and model.vocab_size == 162816
+    assert config.checkpoint.initial_load_model_only

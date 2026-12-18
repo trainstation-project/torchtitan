@@ -412,6 +412,26 @@ def gpt_trainstation_4b_sft(
     return config
 
 
+def gpt_trainstation_4b_midtrain_32k(
+    seq_len: int | None = 32768,
+) -> GptTrainstationTrainer.Config:
+    """Phase 1 midtraining of the 1T-token 4b checkpoint at 32K context.
+
+    ``gpt_trainstation_4b_128k``'s setup (model-only load of the DCP
+    checkpoint, fresh AdamW, torch.compile, attention outputs saved, FSDP
+    unsharded between forward and backward) with 32K samples, four per GPU
+    and micro-batch (128K tokens), 128 per step (4M tokens). Pass the data
+    mix with ``--dataloader.data_paths`` / ``--dataloader.data_weights``
+    (dolmino 80%, longmino documents up to ~64K 20%).
+    """
+    config = gpt_trainstation_4b_128k(seq_len=seq_len)
+    context_len = config.training.max_context_length
+    config.dataloader.sequence_length = context_len
+    config.training.num_tokens_per_microbatch_per_dp_rank = 4 * context_len
+    config.training.num_tokens_per_train_step = 128 * context_len
+    return config
+
+
 def gpt_trainstation_7b(
     seq_len: int | None = None,
 ) -> GptTrainstationTrainer.Config:
