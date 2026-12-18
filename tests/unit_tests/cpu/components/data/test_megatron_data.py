@@ -9,6 +9,7 @@ ported from lm-engine's ``tests/megatron_data_test.py`` and
 ``tests/blended_megatron_dataset_builder_test.py``. No process group is
 initialized here, so the code takes its single-process (rank 0) paths."""
 
+import json
 import logging
 import os
 import pathlib
@@ -26,6 +27,7 @@ from torch.testing._internal.distributed._tensor.common_dtensor import (
 )
 
 from torchtitan.components.data.megatron import (
+    BalanceSegment,
     build,
     compile_helpers,
     CostBalancedBatchSampler,
@@ -473,11 +475,46 @@ def test_loader_state_dict_is_global(tmp_path) -> None:
     # Every rank holds the same state, keyed the same way.
     assert state == rank0.state_dict()
     assert state == {
-        "version": 2,
+        "version": 3,
         # One global batch is 2 samples on each of 2 ranks.
         "consumed_samples": 4,
-        "index_fingerprint": rank1._dataset.unique_description_hash,
+        "index_fingerprint": json.dumps(
+            {
+                "index": rank1._dataset.unique_description_hash,
+                # Plain order (window 0), 2 samples on each of 2 ranks.
+                "sampler": {
+                    "segment": BalanceSegment(0, 0, 0, 2, 2).to_json(),
+                    "cost": None,
+                    "served": [],
+                },
+            }
+        ),
     }
+
+
+def test_loader_warns_on_version_2_state_with_balancing(tmp_path, caplog) -> None:
+    loader = _loader(tmp_path, document_masking=True, balance_window=2)
+    with caplog.at_level("WARNING"):
+        loader.load_state_dict(
+            {
+                "version": 2,
+                "consumed_samples": 4,
+                "index_fingerprint": loader._dataset.unique_description_hash,
+            }
+        )
+    assert "does not record the setup it balanced with" in caplog.text
+
+
+def test_loader_loads_version_2_state(tmp_path) -> None:
+    loader = _loader(tmp_path, dp_world_size=2, dp_rank=0)
+    loader.load_state_dict(
+        {
+            "version": 2,
+            "consumed_samples": 4,
+            "index_fingerprint": loader._dataset.unique_description_hash,
+        }
+    )
+    assert loader._consumed_samples == 4
 
 
 def _global_batches(loaders: list[MegatronDataLoader], num_steps: int):
@@ -537,7 +574,7 @@ def test_loader_fingerprints_concatenated_dataset(tmp_path) -> None:
     _write(other, _numbered_documents(num_documents=40, length=7))
     loader = _loader(tmp_path, data_paths=[str(tmp_path / "numbered"), other])
     assert isinstance(loader._dataset, ConcatenatedDataset)
-    parts = loader.state_dict()["index_fingerprint"].split(",")
+    parts = json.loads(loader.state_dict()["index_fingerprint"])["index"].split(",")
     assert len(parts) == 2 and parts[0] != parts[1]
 
 
@@ -847,7 +884,7 @@ def test_cost_balanced_sampler_resumes_mid_window() -> None:
 
     full = list(sampler(0))
     assert list(sampler(6)) == full[3:]
-    with pytest.raises(ValueError, match="multiple of the global batch"):
+    with pytest.raises(ValueError, match="whole number of global batches"):
         sampler(3)
 
 
@@ -864,6 +901,139 @@ def test_loader_balance_window_resumes_at_next_batch(tmp_path) -> None:
     actual = next(iter(resumed))
     torch.testing.assert_close(actual["input"], expected["input"])
     torch.testing.assert_close(actual["positions"], expected["positions"])
+
+
+def _served(samplers, num_micro_batches):
+    """Sample indices served across all replicas, global micro-batch by micro-batch."""
+    iterators = [iter(s) for s in samplers]
+    return [i for _ in range(num_micro_batches) for it in iterators for i in next(it)]
+
+
+@pytest.mark.parametrize(
+    "before, after, consumed_micro_batches",
+    [
+        ((32, 4, 8), (32, 4, 16), 16),  # more replicas, mid-window
+        ((32, 4, 8), (32, 4, 4), 13),  # fewer replicas
+        ((32, 4, 8), (8, 4, 8), 20),  # smaller window
+        ((32, 4, 8), (32, 2, 8), 7),  # smaller micro-batches
+        ((32, 4, 8), (32, 4, 16), 32),  # at a window boundary
+    ],
+)
+def test_cost_balanced_sampler_resume_with_new_setup_is_exact(
+    before, after, consumed_micro_batches
+) -> None:
+    def samplers(consumed, setup, segments):
+        window, mbs, replicas = setup
+        return [
+            CostBalancedBatchSampler(
+                total_samples=100_000,
+                consumed_samples=consumed,
+                micro_batch_size=mbs,
+                num_replicas=replicas,
+                rank=r,
+                window=window,
+                cost=lambda i: float((i * 2654435761) % 1000),
+                seed=7,
+                segments=segments,
+            )
+            for r in range(replicas)
+        ]
+
+    first = samplers(0, before, None)
+    served = _served(first, consumed_micro_batches)
+    consumed = len(served)
+    segments = samplers(consumed, before, None)[0].resume_segments(*after)
+    window, mbs, replicas = after
+    # Finish the carried-over samples, then one whole window of the new setup.
+    n = len(segments[-1].first) // (mbs * replicas) + window
+    served += _served(samplers(consumed, after, segments), n)
+    # Exactly the samples an uninterrupted run would have finished by a window
+    # boundary: none twice, none skipped.
+    assert sorted(served) == list(range(len(served)))
+
+
+def _cost_sampler(consumed, setup, segments=None, rank=0, cost=None):
+    window, mbs, replicas = setup
+    return CostBalancedBatchSampler(
+        total_samples=100_000,
+        consumed_samples=consumed,
+        micro_batch_size=mbs,
+        num_replicas=replicas,
+        rank=rank,
+        window=window,
+        cost=cost or (lambda i: float((i * 2654435761) % 1000)),
+        seed=7,
+        segments=segments,
+    )
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ((32, 4, 8), (32, 4, 16)),  # balanced, more replicas
+        ((32, 4, 8), (0, 4, 8)),  # balancing turned off
+        ((0, 4, 8), (32, 4, 16)),  # balancing turned on
+        ((32, 4, 8), (32, 4, 8)),  # same setup, another cost (below)
+    ],
+)
+def test_cost_balanced_sampler_resume_from_recorded_served_is_exact(
+    before, after
+) -> None:
+    # The resumed run sorts by another cost: only the recorded served samples
+    # tell which of the open window's samples are left.
+    other_cost = lambda i: float((i * 40503) % 997)  # noqa: E731
+    n = 19  # global micro-batches before the checkpoint
+    replicas = before[2]
+    served = _served([_cost_sampler(0, before, rank=r) for r in range(replicas)], n)
+    consumed = len(served)
+    at_save = _cost_sampler(consumed, before)
+    recorded = at_save.served_in_open_window()
+    segments = at_save.resume_segments(*after, served=recorded)[-1:]
+    window, mbs, replicas = after
+    left = len(segments[-1].first) // (mbs * replicas)
+    resumed = [
+        _cost_sampler(consumed, after, segments, rank=r, cost=other_cost)
+        for r in range(replicas)
+    ]
+    served += _served(resumed, left + max(window, 1))
+    assert sorted(served) == list(range(len(served)))
+
+
+def test_loader_balance_resume_with_balancing_turned_off_is_exact(tmp_path) -> None:
+    two = [
+        _varied_loader(tmp_path, balance_window=4, dp_world_size=2, dp_rank=r)
+        for r in range(2)
+    ]
+    served = _served([loader._batch_sampler() for loader in two], 3)
+    two[0]._consumed_samples = len(served)
+    state = two[0].state_dict()
+    plain = [_varied_loader(tmp_path, dp_world_size=2, dp_rank=r) for r in range(2)]
+    for loader in plain:
+        loader.load_state_dict(state)
+    # The 2 samples left of the interrupted window, then 3 in-order micro-batches.
+    served += _served([loader._batch_sampler() for loader in plain], 1 + 3)
+    assert sorted(served) == list(range(len(served)))
+
+
+def test_loader_balance_resume_with_more_ranks_is_exact(tmp_path) -> None:
+    # 2 ranks x 1 sample per micro-batch, window 4 (8 samples); stop after 3.
+    two = [
+        _varied_loader(tmp_path, balance_window=4, dp_world_size=2, dp_rank=r)
+        for r in range(2)
+    ]
+    served = _served([loader._batch_sampler() for loader in two], 3)
+    two[0]._consumed_samples = len(served)
+    state = two[0].state_dict()
+    four = [
+        _varied_loader(tmp_path, balance_window=4, dp_world_size=4, dp_rank=r)
+        for r in range(4)
+    ]
+    for loader in four:
+        loader.load_state_dict(state)
+    # The 2 samples left of the interrupted window plus 2 next ones, then a
+    # whole window of 4 micro-batches x 4 ranks.
+    served += _served([loader._batch_sampler() for loader in four], 1 + 4)
+    assert sorted(served) == list(range(len(served)))
 
 
 def test_loader_sample_cost_is_attention_of_document_pieces(tmp_path) -> None:
@@ -939,6 +1109,51 @@ class TestMegatronDataLoaderDistributed(DTensorTestBase):
             shutil.rmtree(tmp_path)
 
     @with_comms
+    def test_dcp_balanced_resume_with_different_dp_degree_serves_every_sample_once(
+        self,
+    ):
+        """A balanced run stopped mid-window at DP=2 and resumed through DCP at
+        DP=1 serves the samples an uninterrupted run would: none twice, none
+        skipped."""
+        import torch.distributed.checkpoint as dcp
+
+        shared = [tempfile.mkdtemp() if self.rank == 0 else None]
+        dist.broadcast_object_list(shared, src=0)
+        tmp_path = pathlib.Path(shared[0])
+        if self.rank == 0:
+            _write(str(tmp_path / "numbered"), _numbered_documents(40, 7))
+        dist.barrier()
+        balanced = dict(document_masking=True, balance_window=2)
+
+        def rows(batch):  # one tuple of input tokens per sample
+            return [tuple(r) for r in batch["input"].view(-1, 8).tolist()]
+
+        # DP=2, 2 samples per rank: a window is 2 global micro-batches of 4.
+        saved = _loader(tmp_path, dp_world_size=2, dp_rank=self.rank, **balanced)
+        mine = rows(next(iter(saved)))  # half the first window
+        before = [None, None]
+        dist.all_gather_object(before, mine)
+        dcp.save({"dataloader": saved}, checkpoint_id=str(tmp_path / "ckpt"))
+
+        # Both processes are now one DP rank each of a DP=1 run (e.g. TP=2).
+        resumed = _loader(tmp_path, **balanced)
+        dcp.load({"dataloader": resumed}, checkpoint_id=str(tmp_path / "ckpt"))
+        iterator = iter(resumed)
+        # The 4 samples left of the interrupted window (2 micro-batches of 2),
+        # then a whole window of the new setup (2 micro-batches).
+        after = [row for _ in range(4) for row in rows(next(iterator))]
+
+        served = [row for part in before for row in part] + after
+        expected = [tuple(resumed._dataset[i]["text"][:-1].tolist()) for i in range(12)]
+        assert sorted(served) == sorted(expected)
+
+        saved.close()
+        resumed.close()
+        dist.barrier()
+        if self.rank == 0:
+            shutil.rmtree(tmp_path)
+
+    @with_comms
     def test_dcp_round_trip_with_different_dp_degree(self):
         """Every rank saves identical global keys; DCP keeps one copy and each
         rank of a run with another DP degree reads it back."""
@@ -960,7 +1175,11 @@ class TestMegatronDataLoaderDistributed(DTensorTestBase):
         # Both processes are now one DP rank each of a DP=1 run (e.g. TP=2).
         resumed = _loader(tmp_path, num_tokens_per_batch=32)
         dcp.load({"dataloader": resumed}, checkpoint_id=str(tmp_path / "ckpt"))
-        assert resumed.state_dict() == saved.state_dict()
+        # Same data and position; the sampler record now names the DP=1 setup.
+        index = lambda state: json.loads(state["index_fingerprint"])[
+            "index"
+        ]  # noqa: E731
+        assert index(resumed.state_dict()) == index(saved.state_dict())
         assert resumed.state_dict()["consumed_samples"] == 12
 
         saved.close()

@@ -17,6 +17,7 @@ Shape suffix legend:
 
 from __future__ import annotations
 
+import json
 import logging
 import pickle
 from collections.abc import Iterator
@@ -36,7 +37,7 @@ from .blended_dataset import BlendedDataset
 from .builder import build
 from .concatenated_dataset import ConcatenatedDataset
 from .gpt_dataset import GPTDataset
-from .sampler import CostBalancedBatchSampler, MegatronBatchSampler
+from .sampler import BalanceSegment, CostBalancedBatchSampler, MegatronBatchSampler
 from .utils import Split
 
 __all__ = ["MegatronDataLoader"]
@@ -44,7 +45,18 @@ __all__ = ["MegatronDataLoader"]
 logger = logging.getLogger(__name__)
 
 # 2: one global consumed_samples plus the index fingerprint (1 was per rank).
-_STATE_VERSION = 2
+# 3: index_fingerprint is JSON {"index": fingerprint, "sampler": {"segment",
+#    "cost", "served"}}: the sampling setup, the balancing cost and the samples of
+#    the open window already served, so a resume is exact under any change of DP
+#    degree, micro-batch size, balance_window or cost. The keys stay those of 2:
+#    DCP loads exactly the keys state_dict returns, so a new key would make older
+#    checkpoints fail to load. Version 2 is still read; it cannot be exact if the
+#    setup changed, since it does not record it.
+_STATE_VERSION = 3
+# The cost the balancing sorts by (``sample_cost``). A checkpoint records it: a
+# resume with another cost finishes the open window from its recorded served
+# samples instead of rebuilding the window.
+_BALANCE_COST = "attention_sum_n2"
 
 
 def _fingerprint(
@@ -149,7 +161,10 @@ class MegatronDataLoader(BaseDataLoader):
         """With ``document_masking``, the global micro-batches whose samples are
         regrouped so that every rank gets about the same attention cost in each
         micro-batch (``CostBalancedBatchSampler``, cost from ``sample_cost``).
-        0 keeps the sample order."""
+        0 keeps the sample order. Checkpoints record each setup's windows, so a
+        run resumed with a different DP degree, micro-batch size or
+        balance_window sees the samples an uninterrupted run would: none twice,
+        none skipped."""
 
         def __post_init__(self) -> None:
             BaseDataLoader.Config.__post_init__(self)
@@ -242,6 +257,8 @@ class MegatronDataLoader(BaseDataLoader):
         self._dp_world_size = dp_world_size
         self._dp_rank = dp_rank
         self._consumed_samples = 0
+        # Balance segments since consumed_samples was last 0 (None: one, this setup's).
+        self._segments: list[BalanceSegment] | None = None
         self._iterator: Iterator[TrainerBatch] | None = None
 
         if utils._HELPERS is None:
@@ -310,17 +327,10 @@ class MegatronDataLoader(BaseDataLoader):
         return float(np.sum(lengths * lengths))
 
     def _batch_sampler(self) -> MegatronBatchSampler | CostBalancedBatchSampler:
-        if self._config.balance_window > 0:
-            return CostBalancedBatchSampler(
-                total_samples=len(self._dataset),
-                consumed_samples=self._consumed_samples,
-                micro_batch_size=self._micro_batch_size,
-                num_replicas=self._dp_world_size,
-                rank=self._dp_rank,
-                window=self._config.balance_window,
-                cost=self.sample_cost,
-                seed=self._config.seed,
-            )
+        if self._config.balance_window > 0 or self._segments is not None:
+            window, mbs, dp = self._setup()
+            segments = self._segments or [BalanceSegment(0, 0, window, mbs, dp)]
+            return self._sampler_for(segments, rank=self._dp_rank)
         return MegatronBatchSampler(
             total_samples=len(self._dataset),
             consumed_samples=self._consumed_samples,
@@ -369,33 +379,75 @@ class MegatronDataLoader(BaseDataLoader):
             if not self._config.repeat:
                 return
             self._consumed_samples = 0
+            self._segments = None
 
     def __iter__(self) -> Iterator[TrainerBatch]:
         if self._consumed_samples >= self._num_usable_samples:
             if not self._config.repeat:
                 return iter(())
             self._consumed_samples = 0
+            self._segments = None
         if self._iterator is None:
             self._iterator = self._batches()
         return self._iterator
 
+    def _setup(self) -> tuple[int, int, int]:
+        return self._config.balance_window, self._micro_batch_size, self._dp_world_size
+
+    def _sampler_for(
+        self, segments: list[BalanceSegment], rank: int
+    ) -> CostBalancedBatchSampler:
+        last = segments[-1]
+        return CostBalancedBatchSampler(
+            total_samples=len(self._dataset),
+            consumed_samples=self._consumed_samples,
+            micro_batch_size=last.micro_batch_size,
+            num_replicas=last.num_replicas,
+            rank=rank,
+            window=last.window,
+            cost=self.sample_cost,
+            seed=self._config.seed,
+            segments=segments,
+        )
+
     def state_dict(self) -> dict[str, Any]:
         # Global, not per rank: every rank holds the same values, as in
-        # lm-engine, so a run can resume with a different DP degree.
+        # lm-engine. The sampler record (setup, cost and the open window's served
+        # samples) makes a resume exact under any DP degree, micro-batch size,
+        # balance_window or cost: none twice, none skipped.
+        window, mbs, dp = self._setup()
+        segment = (self._segments or [BalanceSegment(0, 0, window, mbs, dp)])[-1]
+        served: list[int] = []
+        if segment.window > 0 or segment.first:
+            if self._consumed_samples < self._num_usable_samples:
+                served = self._sampler_for([segment], rank=0).served_in_open_window()
         return {
             "version": _STATE_VERSION,
             "consumed_samples": self._consumed_samples,
-            "index_fingerprint": self._index_fingerprint,
+            "index_fingerprint": json.dumps(
+                {
+                    "index": self._index_fingerprint,
+                    "sampler": {
+                        "segment": segment.to_json(),
+                        "cost": _BALANCE_COST if segment.window > 0 else None,
+                        "served": served,
+                    },
+                }
+            ),
         }
 
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
         if not state_dict:
             return
-        if state_dict.get("version") != _STATE_VERSION:
-            raise ValueError(
-                f"unsupported MegatronDataLoader state version {state_dict.get('version')}"
-            )
-        if state_dict["index_fingerprint"] != self._index_fingerprint:
+        version = state_dict.get("version")
+        if version == 2:
+            index, saved = state_dict["index_fingerprint"], None
+        elif version == _STATE_VERSION:
+            parsed = json.loads(state_dict["index_fingerprint"])
+            index, saved = parsed["index"], parsed["sampler"]
+        else:
+            raise ValueError(f"unsupported MegatronDataLoader state version {version}")
+        if index != self._index_fingerprint:
             # e.g. training.steps or the global batch changed num_samples, which
             # reshuffles the index: consumed_samples then points into a new
             # sample order, so some data repeats and some is skipped.
@@ -408,6 +460,42 @@ class MegatronDataLoader(BaseDataLoader):
             )
         self.close()
         self._consumed_samples = state_dict["consumed_samples"]
+        self._segments = None
+        if self._consumed_samples >= self._num_usable_samples:
+            return  # the next iteration starts the data over
+        window, mbs, dp = self._setup()
+        if saved is None:
+            if window > 0:
+                logger.warning(
+                    "MegatronDataLoader: the checkpoint (state version 2) does not "
+                    "record the setup it balanced with; resuming assumes the same DP "
+                    "degree, micro-batch size and balance_window. If any changed, "
+                    "some samples of the interrupted balance window repeat and some "
+                    "are skipped."
+                )
+            return
+        segment = BalanceSegment.from_json(saved["segment"])
+        cost = _BALANCE_COST if window > 0 else None
+        past_first = self._consumed_samples - segment.start_consumed >= len(
+            segment.first
+        )
+        if window == 0 and segment.window == 0 and past_first:
+            return  # in order before and after: the plain sampler continues exactly
+        if (segment.window, segment.micro_batch_size, segment.num_replicas) == (
+            window,
+            mbs,
+            dp,
+        ) and saved["cost"] == cost:
+            # Same setup and cost: the open window rebuilds as it was.
+            plain_from_start = segment == BalanceSegment(0, 0, 0, mbs, dp)
+            self._segments = None if plain_from_start else [segment]
+        else:
+            # Finish the open window from the samples the checkpoint recorded as
+            # served, then continue with this setup.
+            at_resume = self._sampler_for([segment], rank=0)
+            self._segments = at_resume.resume_segments(
+                window, mbs, dp, served=saved["served"]
+            )[-1:]
 
     def close(self) -> None:
         # Dropping the generator releases its DataLoader and worker processes.
