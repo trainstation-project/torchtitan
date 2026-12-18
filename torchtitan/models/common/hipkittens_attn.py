@@ -24,8 +24,19 @@ LOG2E = 1.4426950408889634
 
 @triton.jit
 def _fwd_running(
-    q, k_base, v_base, offs_m, seqlen, n_full, end_n, todo, qscale, stride_ks,
-    D: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
+    q,
+    k_base,
+    v_base,
+    offs_m,
+    seqlen,
+    n_full,
+    end_n,
+    todo,
+    qscale,
+    stride_ks,
+    D: tl.constexpr,
+    BLOCK_M: tl.constexpr,
+    BLOCK_N: tl.constexpr,
 ):
     """Key loop with a running row maximum (the usual online softmax): exact for any scores.
     Returns (acc, l_i, m_i) with out = acc / l_i and lse2 = m_i + log2(l_i). ``todo`` = 0 skips it."""
@@ -51,8 +62,16 @@ def _fwd_running(
     for start_n in range(n_full * BLOCK_N * todo, end_n * todo, BLOCK_N):
         offs_n = start_n + tl.arange(0, BLOCK_N)
         mask_n = offs_n < seqlen
-        kT = tl.load(k_base + offs_n[None, :] * stride_ks + offs_d[:, None], mask=mask_n[None, :], other=0.0)
-        v = tl.load(v_base + offs_n[:, None] * stride_ks + offs_d[None, :], mask=mask_n[:, None], other=0.0)
+        kT = tl.load(
+            k_base + offs_n[None, :] * stride_ks + offs_d[:, None],
+            mask=mask_n[None, :],
+            other=0.0,
+        )
+        v = tl.load(
+            v_base + offs_n[:, None] * stride_ks + offs_d[None, :],
+            mask=mask_n[:, None],
+            other=0.0,
+        )
         qk = tl.dot(q, kT) * qscale
         keep = (offs_m[:, None] >= offs_n[None, :]) & mask_n[None, :]
         qk = tl.where(keep, qk, float("-inf"))
@@ -67,11 +86,24 @@ def _fwd_running(
 
 @triton.jit
 def _repair_kernel(
-    Q, K, V, O, LSE, BLK,
+    Q,
+    K,
+    V,
+    O,
+    LSE,
+    BLK,
     qscale,
-    stride_qs, stride_qh, stride_ks, stride_kh, stride_ls,
-    GROUP: tl.constexpr, D: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
-    PERM=None, HEAD_MAJOR: tl.constexpr = False,
+    stride_qs,
+    stride_qh,
+    stride_ks,
+    stride_kh,
+    stride_ls,
+    GROUP: tl.constexpr,
+    D: tl.constexpr,
+    BLOCK_M: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    PERM=None,
+    HEAD_MAJOR: tl.constexpr = False,
 ):
     """Recompute one query block of one head if HipKittens left a non-finite lse in any of its rows
     (otherwise do nothing): out and lse2 (log2 of the row's sum of exp2 scores) with the usual online softmax."""
@@ -95,7 +127,11 @@ def _repair_kernel(
     offs_m = start_m + tl.arange(0, BLOCK_M)
     offs_d = tl.arange(0, D)
     mask_m = offs_m < seqlen
-    q = tl.load(Q + hq * stride_qh + offs_m[:, None] * stride_qs + offs_d[None, :], mask=mask_m[:, None], other=0.0)
+    q = tl.load(
+        Q + hq * stride_qh + offs_m[:, None] * stride_qs + offs_d[None, :],
+        mask=mask_m[:, None],
+        other=0.0,
+    )
     k_base = K + hk * stride_kh
     v_base = V + hk * stride_kh
     n_full = start_m // BLOCK_N
@@ -104,15 +140,37 @@ def _repair_kernel(
     l_ptrs = LSE + hq + offs_m * stride_ls
 
     prev = tl.load(l_ptrs, mask=mask_m, other=0.0)
-    todo = tl.max(tl.where(tl.abs(prev) < 3.0e38, 0, 1), 0)  # NaN and inf both fail the compare
+    todo = tl.max(
+        tl.where(tl.abs(prev) < 3.0e38, 0, 1), 0
+    )  # NaN and inf both fail the compare
     mask_o = mask_m & (todo > 0)
-    acc, l_i, m_i = _fwd_running(q, k_base, v_base, offs_m, seqlen, n_full, end_n, todo, qscale, stride_ks, D, BLOCK_M, BLOCK_N)
+    acc, l_i, m_i = _fwd_running(
+        q,
+        k_base,
+        v_base,
+        offs_m,
+        seqlen,
+        n_full,
+        end_n,
+        todo,
+        qscale,
+        stride_ks,
+        D,
+        BLOCK_M,
+        BLOCK_N,
+    )
     tl.store(o_ptrs, (acc / l_i[:, None]).to(O.dtype.element_ty), mask=mask_o[:, None])
     tl.store(l_ptrs, m_i + tl.math.log2(l_i), mask=mask_o)
 
 
 # Launch configuration of the repair kernel (MI355X).
-REPAIR_CFG = {"BLOCK_M": 256, "BLOCK_N": 64, "num_warps": 4, "waves_per_eu": 0, "matrix_instr_nonkdim": 16}
+REPAIR_CFG = {
+    "BLOCK_M": 256,
+    "BLOCK_N": 64,
+    "num_warps": 4,
+    "waves_per_eu": 0,
+    "matrix_instr_nonkdim": 16,
+}
 NUM_XCD = 8  # MI300X / MI325X / MI355X: 8 compute dies, each with its own L2; work groups go to them round-robin
 _perm_cache = {}
 
@@ -130,7 +188,9 @@ def _head_perm(Hq: int, Hk: int, device):
     key = (Hq, Hk, str(device))
     if key not in _perm_cache:
         heads, group = list(range(Hq)), Hq // Hk
-        buckets = [[h for h in heads if (h // group) % NUM_XCD == x] for x in range(NUM_XCD)]
+        buckets = [
+            [h for h in heads if (h // group) % NUM_XCD == x] for x in range(NUM_XCD)
+        ]
         if len({len(b) for b in buckets}) == 1:
             heads = [buckets[i % NUM_XCD][i // NUM_XCD] for i in range(Hq)]
         _perm_cache[key] = torch.tensor(heads, device=device, dtype=torch.int32)
@@ -156,7 +216,9 @@ def _block_table(segs, block: int, device):
             n = -(-(b - a) // block)
             rows += [(a, b - a, i, i) for i in range(n)]
         rows.sort(key=lambda r: -r[3])
-        table = torch.tensor([r[:3] for r in rows], dtype=torch.int32, device=device).reshape(-1, 3)
+        table = torch.tensor(
+            [r[:3] for r in rows], dtype=torch.int32, device=device
+        ).reshape(-1, 3)
         if len(_table_cache) >= 256:
             _table_cache.clear()
         _table_cache[key] = table
@@ -177,19 +239,30 @@ def _strides(x: torch.Tensor) -> Tuple[int, int]:
 
 
 HK_LIB = os.environ.get("HIPKITTENS_LIB", "")
-HK_LSE_RANGE = (-60.0, 66.0)  # natural-log lse outside this is too close to fp32's limits for a zero reference
+HK_LSE_RANGE = (
+    -60.0,
+    66.0,
+)  # natural-log lse outside this is too close to fp32's limits for a zero reference
 _hk = {}
 
 
 def _hk_ops(D: int, dtype):
     """Primus-Turbo's HipKittens ops, loaded once from HIPKITTENS_LIB."""
-    assert HK_LIB, "TT_HIPKITTENS_ATTN=1 needs HIPKITTENS_LIB=<Primus-Turbo build>/primus_turbo/pytorch/_C*.so"
-    assert dtype is torch.bfloat16 and D in (64, 128), f"HipKittens attention needs bf16, head dim 64 or 128: {dtype}, {D}"
+    assert (
+        HK_LIB
+    ), "TT_HIPKITTENS_ATTN=1 needs HIPKITTENS_LIB=<Primus-Turbo build>/primus_turbo/pytorch/_C*.so"
+    assert dtype is torch.bfloat16 and D in (
+        64,
+        128,
+    ), f"HipKittens attention needs bf16, head dim 64 or 128: {dtype}, {D}"
     if "ops" not in _hk:
         torch.ops.load_library(HK_LIB)
         ops = torch.ops.primus_turbo_cpp_extension
         names = ("FWD_Q", "FWD_KV", "DQ_Q", "DQ_KV", "DKDV_Q", "DKDV_KV", "PREP_Q")
-        _hk["blocks"] = {d: dict(zip(names, (int(x) for x in ops.hk_attn_block_sizes(d)))) for d in (64, 128)}
+        _hk["blocks"] = {
+            d: dict(zip(names, (int(x) for x in ops.hk_attn_block_sizes(d))))
+            for d in (64, 128)
+        }
         _hk["ops"] = ops
     return _hk["ops"]
 
@@ -212,10 +285,27 @@ def _hk_forward(ops, q, k, v, sm_scale: float, out, lse):
     S, Hq, D = q.shape
     blk = _hk["blocks"][D]
     sq, skv = _up(S, blk["FWD_Q"]), _up(S, blk["FWD_KV"])
-    o = out.unsqueeze(1) if sq == S else torch.empty((sq, 1, Hq, D), device=q.device, dtype=q.dtype)
+    o = (
+        out.unsqueeze(1)
+        if sq == S
+        else torch.empty((sq, 1, Hq, D), device=q.device, dtype=q.dtype)
+    )
     l = torch.empty((1, Hq, 1, sq), device=q.device, dtype=torch.float32)
     op = ops.hk_attn_fwd_d64 if D == 64 else ops.hk_attn_fwd_d128
-    op(_hk_in(q, sq), _hk_in(k, skv), _hk_in(v, skv), o, l, S, S, 1, Hq, k.shape[1], -1, float(sm_scale))
+    op(
+        _hk_in(q, sq),
+        _hk_in(k, skv),
+        _hk_in(v, skv),
+        o,
+        l,
+        S,
+        S,
+        1,
+        Hq,
+        k.shape[1],
+        -1,
+        float(sm_scale),
+    )
     if sq != S:
         out.copy_(o[:S, 0])
     l = l[0, :, 0, :S].t()
@@ -232,9 +322,21 @@ def _hk_backward(ops, do, q, k, v, out, lse, sm_scale: float, dq, dk, dv):
     skv = _up(S, math.lcm(blk["FWD_KV"], blk["DQ_KV"], blk["DKDV_KV"]))
     l = torch.zeros((1, Hq, 1, sq), device=q.device, dtype=torch.float32)
     l[0, :, 0, :S] = (lse * (1.0 / LOG2E)).t()
-    gq = dq.unsqueeze(1) if sq == S else torch.empty((sq, 1, Hq, D), device=q.device, dtype=q.dtype)
-    gk = dk.unsqueeze(1) if skv == S else torch.empty((skv, 1, Hk, D), device=q.device, dtype=k.dtype)
-    gv = dv.unsqueeze(1) if skv == S else torch.empty((skv, 1, Hk, D), device=q.device, dtype=k.dtype)
+    gq = (
+        dq.unsqueeze(1)
+        if sq == S
+        else torch.empty((sq, 1, Hq, D), device=q.device, dtype=q.dtype)
+    )
+    gk = (
+        dk.unsqueeze(1)
+        if skv == S
+        else torch.empty((skv, 1, Hk, D), device=q.device, dtype=k.dtype)
+    )
+    gv = (
+        dv.unsqueeze(1)
+        if skv == S
+        else torch.empty((skv, 1, Hk, D), device=q.device, dtype=k.dtype)
+    )
     delta = torch.empty((1, Hq, 1, sq), device=q.device, dtype=torch.float32)
     lneg = torch.empty((1, Hq, 1, sq), device=q.device, dtype=torch.float32)
     n_split = int(ops.hk_attn_dkdv_head_split(D, S, S, 1, Hq, Hk, -1))
@@ -248,8 +350,29 @@ def _hk_backward(ops, do, q, k, v, out, lse, sm_scale: float, dq, dk, dv):
     else:
         wsk = wsv = gk
     op = ops.hk_attn_bwd_d64 if D == 64 else ops.hk_attn_bwd_d128
-    op(_hk_in(q, sq), _hk_in(k, skv), _hk_in(v, skv), _hk_in(out, sq), _hk_in(do, sq), gq, gk, gv, l, delta, lneg,
-       wsk, wsv, S, S, 1, Hq, Hk, -1, float(sm_scale), n_split)
+    op(
+        _hk_in(q, sq),
+        _hk_in(k, skv),
+        _hk_in(v, skv),
+        _hk_in(out, sq),
+        _hk_in(do, sq),
+        gq,
+        gk,
+        gv,
+        l,
+        delta,
+        lneg,
+        wsk,
+        wsv,
+        S,
+        S,
+        1,
+        Hq,
+        Hk,
+        -1,
+        float(sm_scale),
+        n_split,
+    )
     if sq != S:
         dq.copy_(gq[:S, 0])
     if skv != S:
@@ -270,14 +393,22 @@ def attn_forward(q, k, v, sm_scale: float, bounds):
     lse = torch.empty(S, Hq, device=q.device, dtype=torch.float32)
     for a, b in segs:
         _hk_forward(ops, q[a:b], k[a:b], v[a:b], sm_scale, out[a:b], lse[a:b])
-    if segs:  # repair pass: rows HipKittens could not represent (lse = inf) are recomputed here
+    if (
+        segs
+    ):  # repair pass: rows HipKittens could not represent (lse = inf) are recomputed here
         qs, qh = _strides(q)
         ks, kh = _strides(k)
         _strides(v)
         cfg = dict(REPAIR_CFG)
         table = _block_table(segs, cfg["BLOCK_M"], q.device)
-        _launch(_repair_kernel, table.shape[0], Hq, _head_perm(Hq, Hk, q.device),
-                (q, k, v, out, lse, table, sm_scale * LOG2E, qs, qh, ks, kh, Hq), dict(GROUP=Hq // Hk, D=D, **cfg))
+        _launch(
+            _repair_kernel,
+            table.shape[0],
+            Hq,
+            _head_perm(Hq, Hk, q.device),
+            (q, k, v, out, lse, table, sm_scale * LOG2E, qs, qh, ks, kh, Hq),
+            dict(GROUP=Hq // Hk, D=D, **cfg),
+        )
     return out, lse
 
 
@@ -287,7 +418,19 @@ def attn_backward(do, q, k, v, out, lse, sm_scale: float, bounds):
     dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
     for a, b in zip(bounds[:-1], bounds[1:]):
         if b > a:
-            _hk_backward(ops, do[a:b], q[a:b], k[a:b], v[a:b], out[a:b], lse[a:b], sm_scale, dq[a:b], dk[a:b], dv[a:b])
+            _hk_backward(
+                ops,
+                do[a:b],
+                q[a:b],
+                k[a:b],
+                v[a:b],
+                out[a:b],
+                lse[a:b],
+                sm_scale,
+                dq[a:b],
+                dk[a:b],
+                dv[a:b],
+            )
     return dq, dk, dv
 
 
@@ -296,8 +439,8 @@ def varlen_forward(q, k, v, cu_seqlens, sm_scale: float):
     bounds = cu_seqlens.tolist()
     out, lse = attn_forward(q, k, v, sm_scale, bounds=bounds)
     if bounds[-1] < q.shape[0]:  # padding after the last document
-        out[bounds[-1]:] = 0
-        lse[bounds[-1]:] = 0
+        out[bounds[-1] :] = 0
+        lse[bounds[-1] :] = 0
     return out, lse
 
 
@@ -306,7 +449,7 @@ def varlen_backward(do, q, k, v, out, lse, cu_seqlens, sm_scale: float):
     bounds = cu_seqlens.tolist()
     dq, dk, dv = attn_backward(do, q, k, v, out, lse, sm_scale, bounds=bounds)
     if bounds[-1] < q.shape[0]:
-        dq[bounds[-1]:] = 0
-        dk[bounds[-1]:] = 0
-        dv[bounds[-1]:] = 0
+        dq[bounds[-1] :] = 0
+        dk[bounds[-1] :] = 0
+        dv[bounds[-1] :] = 0
     return dq, dk, dv
