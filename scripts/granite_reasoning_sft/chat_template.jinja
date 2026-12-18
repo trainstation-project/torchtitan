@@ -1,0 +1,13 @@
+{#- Granite 4.1 role markers (already single tokens in the base vocabulary) with <think> reasoning. -#}
+{%- for message in messages -%}
+<|start_of_role|>{{ message.role }}<|end_of_role|>
+{%- if message.role == 'assistant' and message.reasoning_content is defined and message.reasoning_content -%}
+<think>
+{{ message.reasoning_content }}
+</think>
+{% endif -%}
+{{ message.content }}<|end_of_text|>
+{% endfor -%}
+{%- if add_generation_prompt and messages[-1].role != 'assistant' -%}
+<|start_of_role|>assistant<|end_of_role|>
+{%- endif -%}
