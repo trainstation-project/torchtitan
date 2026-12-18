@@ -64,6 +64,13 @@ QWEN4_CONTROL_TOKENS: dict[str, int] = {
 # Ends an assistant turn: the stop token for generation.
 QWEN4_STOP_TOKEN = "<|im_end|>"
 
+_DROP_KIMI_CHAT_TEMPLATE = """
+
+# Added by torchtitan's write_kimi_qwen4_tokenizer: render chat_template.jinja
+# (Qwen4's chat format) with transformers' apply_chat_template.
+del TikTokenTokenizer.apply_chat_template
+"""
+
 _CONTROL_RE = re.compile(
     "(" + "|".join(re.escape(t) for t in QWEN4_CONTROL_TOKENS) + ")"
 )
@@ -82,6 +89,11 @@ def write_kimi_qwen4_tokenizer(src_dir: str | Path, out_dir: str | Path) -> None
     """Copy the kimi-k3-d1 tokenizer folder ``src_dir`` to ``out_dir``, naming
     the reserved ids of ``QWEN4_CONTROL_TOKENS`` and adding ``qwen4.jinja`` as
     ``chat_template.jinja``. Ids, BPE ranks and every other token are unchanged.
+
+    kimi-k3-d1's ``TikTokenTokenizer`` overrides ``apply_chat_template`` with
+    Kimi K3's chat format and ignores ``chat_template.jinja``; the copy drops
+    that override, so transformers and vLLM render Qwen4's format, the one
+    ``apply_qwen4_chat_template`` trains on.
     """
     src_dir, out_dir = Path(src_dir), Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -108,6 +120,8 @@ def write_kimi_qwen4_tokenizer(src_dir: str | Path, out_dir: str | Path) -> None
         json.dumps(config, indent=2, ensure_ascii=False) + "\n"
     )
     (out_dir / "chat_template.jinja").write_text(QWEN4_CHAT_TEMPLATE)
+    with open(out_dir / "tokenization_kimi.py", "a") as f:
+        f.write(_DROP_KIMI_CHAT_TEMPLATE)
 
 
 class _GenerationSpans(jinja2.ext.Extension):

@@ -5,6 +5,7 @@
 # LICENSE file in the root directory of this source tree.
 
 import json
+import os
 
 import pytest
 
@@ -130,6 +131,7 @@ def test_write_tokenizer_renames_reserved_ids(tmp_path):
         json.dumps({"added_tokens_decoder": decoder})
     )
     (src / "tiktoken.model").write_text("ranks")
+    (src / "tokenization_kimi.py").write_text("class TikTokenTokenizer: ...\n")
     write_kimi_qwen4_tokenizer(src, tmp_path / "out")
     config = json.loads((tmp_path / "out" / "tokenizer_config.json").read_text())
     for name, token_id in QWEN4_CONTROL_TOKENS.items():
@@ -303,3 +305,27 @@ def test_mask_multi_turn_matches_generation(effort):
     for j, i in enumerate(ids):
         if i == end_id:
             assert ids[j + 1] == ord("\n") and mask[j + 1] == 0
+
+
+@pytest.mark.skipif(
+    "KIMI_K3_D1_PATH" not in os.environ,
+    reason="set KIMI_K3_D1_PATH to a trainstation-project/kimi-k3-d1 snapshot",
+)
+@pytest.mark.parametrize("messages,tools,kwargs,gen_prompt", _CASES)
+def test_written_tokenizer_matches_training(
+    tmp_path, messages, tools, kwargs, gen_prompt
+):
+    """transformers (and so vLLM) on the written tokenizer folder render the
+    same text and ids as apply_qwen4_chat_template, not Kimi K3's format."""
+    transformers = pytest.importorskip("transformers")
+    write_kimi_qwen4_tokenizer(os.environ["KIMI_K3_D1_PATH"], tmp_path)
+    tok = transformers.AutoTokenizer.from_pretrained(tmp_path, trust_remote_code=True)
+    kw = dict(tools=tools, add_generation_prompt=gen_prompt, **kwargs)
+    assert (
+        tok.apply_chat_template(messages, tokenize=False, **kw)
+        == render_qwen4_chat(messages, **kw)[0]
+    )
+    assert (
+        tok.apply_chat_template(messages, tokenize=True, return_dict=False, **kw)
+        == apply_qwen4_chat_template(tok, messages, **kw).input_ids
+    )
