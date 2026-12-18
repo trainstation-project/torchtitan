@@ -7,7 +7,8 @@
 """Tokenize Qwen4 traces for SFT of gpt_trainstation in Qwen4's chat format.
 
     python scripts/data/prepare_qwen4_sft.py --tokenizer <kimi-k3-d1 folder> \\
-        --out <dir> [--eval-fraction 0.02] <jsonl> [<jsonl> ...]
+        --out <dir> [--eval-fraction 0.02] [--resolved-only] [--max-tokens N] \\
+        [--reasoning-effort high] [--tools tools.json] <jsonl, jsonl.gz or parquet> [...]
 
 Writes ``<dir>/train/*.parquet`` and ``<dir>/eval/*.parquet`` with ``input_ids``
 and ``loss_mask`` (int32 and int8 lists of equal length) from
@@ -15,27 +16,41 @@ and ``loss_mask`` (int32 and int8 lists of equal length) from
 generates in an assistant turn (reasoning, ``</think>``, content, tool calls
 and ``<|im_end|>``) and 0 on the prompt.
 
-Each JSONL line is one of:
+Each JSONL line or parquet row is one of:
 
 - an OpenAI chat request/response pair, as saved from vLLM:
   ``{"request": {"messages": [...], "tools": [...], "reasoning_effort": ...},
   "response": {"choices": [{"message": {...}}]}}``. The response message is
   the last assistant turn; vLLM's ``reasoning`` goes to ``reasoning_content``.
-- ``{"messages": [...], "tools": [...], "reasoning_effort": ...}``.
+- ``{"messages": [...], "tools": [...], "reasoning_effort": ...}``, e.g.
+  mini-swe-agent traces; ``tools``, ``tool_calls`` and tool-call
+  ``arguments`` may be JSON strings. Only ``system``, ``user``, ``assistant``
+  and ``tool`` messages and their chat fields are kept (mini-swe-agent adds an
+  ``exit`` message and ``extra`` fields). ``--resolved-only`` skips rows with
+  ``resolved == 0`` or a ``reward`` other than 1. ``--tools`` (a JSON file) and
+  ``--reasoning-effort`` are used for rows without their own.
 - ``{"instruction": ..., "output": ...}``, a single turn without reasoning.
 
 ``reasoning_effort`` "none" (vLLM) is the template's "off". Without one, a row
 is "off" when no assistant turn has reasoning and "high" otherwise. A row whose
-effort is "off" but that has reasoning is skipped: the inference prompt would
-prefill ``<think></think>``, so the model could never produce that reasoning.
-Rows whose text contains a control-token string are skipped as well.
+effort and reasoning disagree is skipped:
+
+- "off" with reasoning: the inference prompt prefills ``<think></think>``, so
+  the model could never produce that reasoning;
+- a thinking effort with no reasoning in any assistant turn.
+
+Rows whose text contains a control-token string are skipped as well, and so
+are rows longer than ``--max-tokens``.
 """
 
 import argparse
 import collections
+import functools
+import gzip
 import json
+import multiprocessing
 import random
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +59,8 @@ import pyarrow.parquet as pq
 
 from torchtitan.components.chat_template import apply_qwen4_chat_template
 
+_ROLES = ("system", "user", "assistant", "tool")
+_MESSAGE_FIELDS = ("role", "content", "reasoning_content", "tool_calls", "tool_call_id")
 _EFFORTS = {"none": "off", "off": "off", "low": "low", "high": "high", "xhigh": "xhigh"}
 
 
@@ -63,7 +80,11 @@ def _to_conversation(row: dict[str, Any]) -> tuple[list[dict], list | None, str 
             request.get("reasoning_effort"),
         )
     if "messages" in row:
-        return row["messages"], row.get("tools"), row.get("reasoning_effort")
+        return (
+            [_load_message(m) for m in row["messages"] if m.get("role") in _ROLES],
+            _maybe_json(row.get("tools")),
+            row.get("reasoning_effort"),
+        )
     return (
         [
             {"role": "user", "content": row["instruction"]},
@@ -72,6 +93,28 @@ def _to_conversation(row: dict[str, Any]) -> tuple[list[dict], list | None, str 
         None,
         "off",
     )
+
+
+def _maybe_json(value: Any) -> Any:
+    return json.loads(value) if isinstance(value, str) else value
+
+
+def _load_message(message: dict) -> dict:
+    """Keep the chat fields that are set, and decode ``tool_calls`` and their
+    ``arguments`` when they are JSON strings (the template reads ``arguments``
+    as a dict)."""
+    message = {k: message[k] for k in _MESSAGE_FIELDS if message.get(k) is not None}
+    if "tool_calls" in message:
+        tool_calls = []
+        for call in _maybe_json(message["tool_calls"]):
+            call = dict(call)
+            if isinstance(call.get("function"), dict):
+                function = dict(call["function"])
+                function["arguments"] = _maybe_json(function.get("arguments"))
+                call["function"] = function
+            tool_calls.append(call)
+        message["tool_calls"] = tool_calls
+    return message
 
 
 def _has_reasoning(messages: list[dict]) -> bool:
@@ -83,30 +126,49 @@ def _has_reasoning(messages: list[dict]) -> bool:
 
 
 def tokenize_rows(
-    lines: Iterable[str], tokenizer: Any
+    records: Iterable[dict[str, Any]],
+    tokenizer: Any,
+    *,
+    resolved_only: bool = False,
+    max_tokens: int | None = None,
+    tools: list | None = None,
+    reasoning_effort: str | None = None,
 ) -> tuple[list[tuple[list[int], list[int]]], collections.Counter]:
-    """Tokenize JSONL lines into ``(input_ids, loss_mask)`` rows, counting kept
+    """Tokenize records into ``(input_ids, loss_mask)`` rows, counting kept
     and skipped rows by reason."""
     rows, counts = [], collections.Counter()
-    for line in lines:
-        if not line.strip():
+    for record in records:
+        if resolved_only and (
+            record.get("resolved") == 0 or record.get("reward", 1.0) != 1.0
+        ):
+            counts["skipped: unresolved"] += 1
             continue
-        messages, tools, effort = _to_conversation(json.loads(line))
+        messages, row_tools, effort = _to_conversation(record)
+        effort = effort or reasoning_effort
         if effort is None:
             effort = "high" if _has_reasoning(messages) else "off"
         effort = _EFFORTS[effort]
         if effort == "off" and _has_reasoning(messages):
             counts["skipped: reasoning with effort off"] += 1
             continue
+        if effort != "off" and not _has_reasoning(messages):
+            counts[f"skipped: no reasoning with effort {effort}"] += 1
+            continue
         try:
             chat = apply_qwen4_chat_template(
-                tokenizer, messages, tools=tools, reasoning_effort=effort
+                tokenizer,
+                messages,
+                tools=row_tools or tools,
+                reasoning_effort=effort,
             )
         except ValueError:
             counts["skipped: control-token string in text"] += 1
             continue
         if not any(chat.loss_mask):
             counts["skipped: no assistant tokens"] += 1
+            continue
+        if max_tokens is not None and len(chat.input_ids) > max_tokens:
+            counts["skipped: longer than --max-tokens"] += 1
             continue
         rows.append((chat.input_ids, chat.loss_mask))
         counts[f"kept (effort {effort})"] += 1
@@ -144,25 +206,54 @@ def write_splits(
     return {split: len(split_rows) for split, split_rows in splits.items()}
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("inputs", nargs="+", help="JSONL files")
-    parser.add_argument("--tokenizer", required=True, help="kimi-k3-d1 folder")
-    parser.add_argument("--out", required=True)
-    parser.add_argument("--eval-fraction", type=float, default=0.02)
-    parser.add_argument("--rows-per-file", type=int, default=50_000)
-    parser.add_argument("--seed", type=int, default=0)
-    args = parser.parse_args()
+def _read_records(path: str) -> Iterator[dict[str, Any]]:
+    if path.endswith(".parquet"):
+        yield from pq.read_table(path).to_pylist()
+        return
+    with gzip.open(path, "rt") if path.endswith(".gz") else open(path) as f:
+        for line in f:
+            if line.strip():
+                yield json.loads(line)
 
+
+def _tokenize_file(
+    args: argparse.Namespace, path: str
+) -> tuple[list[tuple[list[int], list[int]]], collections.Counter]:
     from transformers import AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer, trust_remote_code=True)
+    return tokenize_rows(
+        _read_records(path),
+        tokenizer,
+        resolved_only=args.resolved_only,
+        max_tokens=args.max_tokens,
+        tools=json.loads(Path(args.tools).read_text()) if args.tools else None,
+        reasoning_effort=args.reasoning_effort,
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("inputs", nargs="+", help="JSONL, JSONL.gz or parquet")
+    parser.add_argument("--tokenizer", required=True, help="kimi-k3-d1 folder")
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--eval-fraction", type=float, default=0.02)
+    parser.add_argument("--resolved-only", action="store_true")
+    parser.add_argument("--max-tokens", type=int, default=None)
+    parser.add_argument("--reasoning-effort", choices=sorted(_EFFORTS), default=None)
+    parser.add_argument("--tools", default=None, help="JSON file with a tools list")
+    parser.add_argument("--rows-per-file", type=int, default=50_000)
+    parser.add_argument("--num-workers", type=int, default=1, help="one file each")
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args()
+
     rows, counts = [], collections.Counter()
-    for path in args.inputs:
-        with open(path) as f:
-            path_rows, path_counts = tokenize_rows(f, tokenizer)
-        rows += path_rows
-        counts += path_counts
+    with multiprocessing.Pool(args.num_workers) as pool:
+        for path_rows, path_counts in pool.imap(
+            functools.partial(_tokenize_file, args), args.inputs
+        ):
+            rows += path_rows
+            counts += path_counts
     sizes = write_splits(
         rows,
         args.out,

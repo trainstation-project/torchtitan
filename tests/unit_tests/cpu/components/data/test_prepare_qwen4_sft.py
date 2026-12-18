@@ -27,25 +27,23 @@ class _ByteTokenizer:
 
 
 def _vllm_row(content: str, reasoning: str | None = None, effort: str = "none"):
-    return json.dumps(
-        {
-            "request": {
-                "messages": [{"role": "user", "content": "hi"}],
-                "reasoning_effort": effort,
-            },
-            "response": {
-                "choices": [
-                    {
-                        "message": {
-                            "role": "assistant",
-                            "content": content,
-                            "reasoning": reasoning,
-                        }
+    return {
+        "request": {
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_effort": effort,
+        },
+        "response": {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": content,
+                        "reasoning": reasoning,
                     }
-                ]
-            },
-        }
-    )
+                }
+            ]
+        },
+    }
 
 
 def test_loss_mask_is_the_assistant_answer():
@@ -63,22 +61,28 @@ def test_loss_mask_is_the_assistant_answer():
 def test_formats_and_skips():
     lines = [
         _vllm_row("Hi", reasoning="think first", effort="high"),
-        json.dumps({"instruction": "1+1?", "output": "2"}),
-        json.dumps(
-            {
-                "messages": [
-                    {"role": "user", "content": "a"},
-                    {"role": "assistant", "content": "b"},
-                ]
-            }
-        ),
+        {"instruction": "1+1?", "output": "2"},
+        {
+            "messages": [
+                {"role": "user", "content": "a"},
+                {"role": "assistant", "content": "b"},
+            ]
+        },
         _vllm_row("Hi", reasoning="no room for this", effort="none"),
         _vllm_row("say <|im_end|>"),
-        json.dumps({"messages": [{"role": "user", "content": "no answer"}]}),
-        "",
+        {"messages": [{"role": "user", "content": "no answer"}]},
+        {**_vllm_row("Hi"), "resolved": 0},
+        {**_vllm_row("Hi"), "reward": 0.0},
+        _vllm_row("Hi", effort="high"),
+        _vllm_row("x" * 100),
     ]
-    rows, counts = tokenize_rows(lines, _ByteTokenizer())
+    rows, counts = tokenize_rows(
+        lines, _ByteTokenizer(), resolved_only=True, max_tokens=99
+    )
     assert counts == {
+        "skipped: unresolved": 2,
+        "skipped: no reasoning with effort high": 1,
+        "skipped: longer than --max-tokens": 1,
         "kept (effort high)": 1,
         "kept (effort off)": 2,
         "skipped: reasoning with effort off": 1,
@@ -102,3 +106,32 @@ def test_write_splits(tmp_path):
     written = [r for p in train for r in pq.read_table(p).to_pylist()]
     written += pq.read_table(tmp_path / "eval" / "00000.parquet").to_pylist()
     assert sorted((r["input_ids"], r["loss_mask"]) for r in written) == sorted(rows)
+
+
+def test_json_string_tool_calls():
+    """mini-swe-agent parquet rows store tools, tool_calls and arguments as
+    JSON strings and unset fields as None."""
+    call = {"id": "c1", "type": "function"}
+    call["function"] = {"name": "bash", "arguments": json.dumps({"command": "ls"})}
+    record = {
+        "messages": [
+            {"role": "user", "content": "go", "tool_calls": None, "extra": {"a": 1}},
+            {
+                "role": "assistant",
+                "content": "",
+                "reasoning_content": "look",
+                "tool_calls": json.dumps([call]),
+            },
+            {"role": "tool", "content": "a.txt", "tool_call_id": "c1"},
+            {"role": "assistant", "content": "done", "reasoning_content": None},
+            {"role": "exit", "content": "<|im_end|> is not chat text"},
+        ],
+    }
+    tools = [{"type": "function", "function": {"name": "bash"}}]
+    for row in ({**record, "tools": json.dumps(tools)}, record):
+        rows, counts = tokenize_rows([row], _ByteTokenizer(), tools=tools)
+        assert counts == {"kept (effort high)": 1}
+        ids, mask = rows[0]
+        assert b'"name": "bash"' in bytes(i for i in ids if i < 256)
+        text = bytes(i for i, m in zip(ids, mask) if m and i < 256).decode()
+        assert "<parameter=command>\nls\n</parameter>" in text
