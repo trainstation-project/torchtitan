@@ -1,3 +1,9 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
 """Causal varlen attention on MI355X with AMD's HipKittens kernels (from Primus-Turbo), as used by
 TT_HIPKITTENS_ATTN=1 (see attention.py).
 
@@ -6,6 +12,13 @@ layout), grouped-query heads, bf16, head dim 64 or 128. HipKittens takes one doc
 library is loaded from HIPKITTENS_LIB (Primus-Turbo's primus_turbo/pytorch/_C*.so; Primus-Turbo itself does not
 have to be importable).
 
+Kernel choice by document length: one HipKittens call per document costs ~170 host-side ops per document and
+layer, so rows of many short documents (hundreds per row) are host-bound. Documents shorter than
+TT_HIPKITTENS_MIN_LEN tokens (default 16384; 0 sends every document to HipKittens) are gathered and run in one
+call of torch's varlen flash attention (aten._flash_attention_forward/backward); longer ones stay on HipKittens.
+At 4096 a Phase 1 run had gradient-norm spikes (2 of 24 steps) that 16384 and all-HipKittens did not; not yet
+explained, so 4096 is not the default.
+
 HipKittens' forward keeps no running maximum in the softmax, so rows with very large scores overflow fp32
 (about 0.3% of rows on Granite-4.1-3B). Those rows get lse = inf here and a Triton kernel recomputes them with the
 usual online softmax before the backward uses them.
@@ -13,13 +26,14 @@ usual online softmax before the backward uses them.
 
 import math
 import os
-from typing import Tuple
 
+import numpy as np
 import torch
 import triton
 import triton.language as tl
 
 LOG2E = 1.4426950408889634
+HK_MIN_LEN = int(os.environ.get("TT_HIPKITTENS_MIN_LEN", "16384"))
 
 
 @triton.jit
@@ -232,7 +246,7 @@ def _launch(kernel, n_blocks: int, Hq: int, perm, args, kwargs):
         kernel[(Hq, n_blocks)](*args, PERM=perm, HEAD_MAJOR=True, **kwargs)
 
 
-def _strides(x: torch.Tensor) -> Tuple[int, int]:
+def _strides(x: torch.Tensor) -> tuple[int, int]:
     assert x.is_contiguous() and x.dim() == 3
     assert x.numel() < 2**31, "int32 offsets"
     return x.stride(0), x.stride(1)
@@ -380,15 +394,21 @@ def _hk_backward(ops, do, q, k, v, out, lse, sm_scale: float, dq, dk, dv):
         dv.copy_(gv[:S, 0])
 
 
-def attn_forward(q, k, v, sm_scale: float, bounds):
+def _segments(bounds):
+    return tuple((a, b) for a, b in zip(bounds[:-1], bounds[1:]) if b > a)
+
+
+def attn_forward(q, k, v, sm_scale: float, bounds=None, *, segs=None):
     """Causal attention over the documents of a packed row. q [T, Hq, D], k/v [T, Hk, D] (contiguous); ``bounds``
-    lists the documents' token boundaries, and tokens past the last one are left untouched. Returns (out [T, Hq, D],
-    lse2 [T, Hq] fp32); lse2 is log2 of each row's sum of exp2(scaled scores * log2(e)), as attn_backward reads it.
+    lists the documents' token boundaries (or ``segs`` their (start, end) pairs), and tokens outside them are left
+    untouched. Returns (out [T, Hq, D], lse2 [T, Hq] fp32); lse2 is log2 of each row's sum of exp2(scaled scores *
+    log2(e)), as attn_backward reads it.
     """
     S, Hq, D = q.shape
     Hk = k.shape[1]
     ops = _hk_ops(D, q.dtype)
-    segs = tuple((a, b) for a, b in zip(bounds[:-1], bounds[1:]) if b > a)
+    if segs is None:
+        segs = _segments(bounds)
     out = torch.empty_like(q)
     lse = torch.empty(S, Hq, device=q.device, dtype=torch.float32)
     for a, b in segs:
@@ -412,32 +432,80 @@ def attn_forward(q, k, v, sm_scale: float, bounds):
     return out, lse
 
 
-def attn_backward(do, q, k, v, out, lse, sm_scale: float, bounds):
-    """Gradients of attn_forward: (dq, dk, dv)."""
+def attn_backward(do, q, k, v, out, lse, sm_scale: float, bounds=None, *, segs=None):
+    """Gradients of attn_forward: (dq, dk, dv); rows outside the documents are left untouched."""
     ops = _hk_ops(q.shape[-1], q.dtype)
     dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
-    for a, b in zip(bounds[:-1], bounds[1:]):
-        if b > a:
-            _hk_backward(
-                ops,
-                do[a:b],
-                q[a:b],
-                k[a:b],
-                v[a:b],
-                out[a:b],
-                lse[a:b],
-                sm_scale,
-                dq[a:b],
-                dk[a:b],
-                dv[a:b],
-            )
+    for a, b in segs if segs is not None else _segments(bounds):
+        _hk_backward(
+            ops,
+            do[a:b],
+            q[a:b],
+            k[a:b],
+            v[a:b],
+            out[a:b],
+            lse[a:b],
+            sm_scale,
+            dq[a:b],
+            dk[a:b],
+            dv[a:b],
+        )
     return dq, dk, dv
 
 
+_short = (
+    {}
+)  # the last row layout's short-document gather index, reused by every layer and the backward
+
+
+def _split(bounds, device):
+    """(long segments, short-document gather) of a packed row: the gather is None or (token index, cu_seqlens,
+    longest length) of the documents shorter than HK_MIN_LEN, concatenated."""
+    segs = _segments(bounds)
+    long_segs = tuple(s for s in segs if s[1] - s[0] >= HK_MIN_LEN)
+    short_segs = tuple(s for s in segs if s[1] - s[0] < HK_MIN_LEN)
+    if not short_segs:
+        return long_segs, None
+    key = (short_segs, device)
+    if _short.get("key") != key:
+        lens = np.array([b - a for a, b in short_segs], dtype=np.int64)
+        idx = np.concatenate([np.arange(a, b, dtype=np.int64) for a, b in short_segs])
+        cu = np.concatenate([[0], np.cumsum(lens)]).astype(np.int32)
+        _short.update(
+            key=key,
+            gather=(
+                torch.from_numpy(idx).to(device),
+                torch.from_numpy(cu).to(device),
+                int(lens.max()),
+            ),
+        )
+    return long_segs, _short["gather"]
+
+
 def varlen_forward(q, k, v, cu_seqlens, sm_scale: float):
-    """attn_forward for documents packed along dim 0 (cu_seqlens as in flash-attn). Returns (out, lse2)."""
+    """attn_forward for documents packed along dim 0 (cu_seqlens as in flash-attn). Returns (out, lse): lse2 in
+    the rows of documents on HipKittens, the natural-log LSE of torch's varlen kernel in the rows of short ones
+    (each backward reads only its own rows)."""
     bounds = cu_seqlens.tolist()
-    out, lse = attn_forward(q, k, v, sm_scale, bounds=bounds)
+    long_segs, short = _split(bounds, q.device)
+    out, lse = attn_forward(q, k, v, sm_scale, segs=long_segs)
+    if short is not None:
+        idx, cu, longest = short
+        o, l, *_ = torch.ops.aten._flash_attention_forward(
+            q[idx],
+            k[idx],
+            v[idx],
+            cu,
+            cu,
+            longest,
+            longest,
+            0.0,
+            True,
+            False,
+            scale=sm_scale,
+        )
+        out[idx] = o
+        lse[idx] = l.t()
     if bounds[-1] < q.shape[0]:  # padding after the last document
         out[bounds[-1] :] = 0
         lse[bounds[-1] :] = 0
@@ -447,7 +515,31 @@ def varlen_forward(q, k, v, cu_seqlens, sm_scale: float):
 def varlen_backward(do, q, k, v, out, lse, cu_seqlens, sm_scale: float):
     """attn_backward for documents packed along dim 0. Returns (dq, dk, dv)."""
     bounds = cu_seqlens.tolist()
-    dq, dk, dv = attn_backward(do, q, k, v, out, lse, sm_scale, bounds=bounds)
+    long_segs, short = _split(bounds, q.device)
+    dq, dk, dv = attn_backward(do, q, k, v, out, lse, sm_scale, segs=long_segs)
+    if short is not None:
+        idx, cu, longest = short
+        # Without dropout the kernel reads neither the RNG state nor the unused tensor.
+        rng, unused = torch.zeros(2, dtype=torch.int64, device=q.device), torch.empty(
+            0, device=q.device
+        )
+        dq[idx], dk[idx], dv[idx] = torch.ops.aten._flash_attention_backward(
+            do[idx],
+            q[idx],
+            k[idx],
+            v[idx],
+            out[idx],
+            lse[idx].t().contiguous(),
+            cu,
+            cu,
+            longest,
+            longest,
+            0.0,
+            True,
+            rng,
+            unused,
+            scale=sm_scale,
+        )
     if bounds[-1] < q.shape[0]:
         dq[bounds[-1] :] = 0
         dk[bounds[-1] :] = 0
