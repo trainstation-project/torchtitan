@@ -294,63 +294,97 @@ def _hk_in(t, n: int):
     return p
 
 
-def _hk_forward(ops, q, k, v, sm_scale: float, out, lse):
-    """One document through hk_attn_fwd; out [S, Hq, D] and lse [S, Hq] (this module's log2 form) are filled."""
-    S, Hq, D = q.shape
+def _rows(t, a: int, n: int):
+    """Rows [a, a + n) of a packed [T, H, D] tensor as the kernels' [n, 1, H, D] view."""
+    return t[a : a + n].unsqueeze(1)
+
+
+def _hk_forward(ops, q, k, v, sm_scale: float, out, lse, a: int, b: int):
+    """Document [a, b) of the packed q/k/v through hk_attn_fwd; its rows of out [T, Hq, D] and lse [T, Hq] (this
+    module's log2 form) are filled.
+
+    The launch covers the document's length rounded up to the kernel's blocks. Where the packed tensors extend that
+    far, the kernel reads the rows after the document in place: causal attention never lets the document's rows see
+    them. It also writes output rows past b; the documents those rows belong to are computed later and overwrite
+    them. Only a document too close to the end of the tensor is copied into a zero-padded buffer."""
+    S, (T, Hq, D) = b - a, q.shape
     blk = _hk["blocks"][D]
     sq, skv = _up(S, blk["FWD_Q"]), _up(S, blk["FWD_KV"])
-    o = (
-        out.unsqueeze(1)
-        if sq == S
-        else torch.empty((sq, 1, Hq, D), device=q.device, dtype=q.dtype)
-    )
+    if a + max(sq, skv) <= T:
+        qi, ki, vi, o = (
+            _rows(q, a, sq),
+            _rows(k, a, skv),
+            _rows(v, a, skv),
+            _rows(out, a, sq),
+        )
+    else:
+        qi, ki, vi = _hk_in(q[a:b], sq), _hk_in(k[a:b], skv), _hk_in(v[a:b], skv)
+        o = (
+            _rows(out, a, sq)
+            if sq == S
+            else torch.empty((sq, 1, Hq, D), device=q.device, dtype=q.dtype)
+        )
     l = torch.empty((1, Hq, 1, sq), device=q.device, dtype=torch.float32)
     op = ops.hk_attn_fwd_d64 if D == 64 else ops.hk_attn_fwd_d128
-    op(
-        _hk_in(q, sq),
-        _hk_in(k, skv),
-        _hk_in(v, skv),
-        o,
-        l,
-        S,
-        S,
-        1,
-        Hq,
-        k.shape[1],
-        -1,
-        float(sm_scale),
-    )
-    if sq != S:
-        out.copy_(o[:S, 0])
+    op(qi, ki, vi, o, l, S, S, 1, Hq, k.shape[1], -1, float(sm_scale))
+    if o.data_ptr() != out[a:].data_ptr():
+        out[a:b].copy_(o[:S, 0])
     l = l[0, :, 0, :S].t()
     ok = (l > HK_LSE_RANGE[0]) & (l < HK_LSE_RANGE[1])
-    lse.copy_(torch.where(ok, l * LOG2E, float("inf")))
+    lse[a:b].copy_(torch.where(ok, l * LOG2E, float("inf")))
 
 
-def _hk_backward(ops, do, q, k, v, out, lse, sm_scale: float, dq, dk, dv):
-    """One document through hk_attn_bwd; dq/dk/dv are filled."""
-    S, Hq, D = q.shape
+def _hk_backward(
+    ops, do, q, k, v, out, lse, sm_scale: float, dq, dk, dv, a: int, b: int
+):
+    """Gradients of _hk_forward for document [a, b); its rows of dq/dk/dv are filled.
+
+    As in the forward, the rows after the document are read in place where they exist. Those padded query rows
+    carry other documents' output gradients, so they get lse = +inf: their attention weights are exactly 0 and
+    they add exactly 0 to dK and dV. Gradient rows written past b are overwritten by their own documents later."""
+    S, (T, Hq, D) = b - a, q.shape
     Hk = k.shape[1]
     blk = _hk["blocks"][D]
     sq = _up(S, math.lcm(blk["FWD_Q"], blk["DQ_Q"], blk["DKDV_Q"], blk["PREP_Q"]))
     skv = _up(S, math.lcm(blk["FWD_KV"], blk["DQ_KV"], blk["DKDV_KV"]))
-    l = torch.zeros((1, Hq, 1, sq), device=q.device, dtype=torch.float32)
-    l[0, :, 0, :S] = (lse * (1.0 / LOG2E)).t()
-    gq = (
-        dq.unsqueeze(1)
-        if sq == S
-        else torch.empty((sq, 1, Hq, D), device=q.device, dtype=q.dtype)
-    )
-    gk = (
-        dk.unsqueeze(1)
-        if skv == S
-        else torch.empty((skv, 1, Hk, D), device=q.device, dtype=k.dtype)
-    )
-    gv = (
-        dv.unsqueeze(1)
-        if skv == S
-        else torch.empty((skv, 1, Hk, D), device=q.device, dtype=k.dtype)
-    )
+    in_place = a + max(sq, skv) <= T
+    l = torch.empty((1, Hq, 1, sq), device=q.device, dtype=torch.float32)
+    l[0, :, 0, :S] = (lse[a:b] * (1.0 / LOG2E)).t()
+    l[0, :, 0, S:] = (
+        float("inf") if in_place else 0.0
+    )  # zero-padded copies have zero output gradients instead
+    if in_place:
+        ins = (
+            _rows(q, a, sq),
+            _rows(k, a, skv),
+            _rows(v, a, skv),
+            _rows(out, a, sq),
+            _rows(do, a, sq),
+        )
+        gq, gk, gv = _rows(dq, a, sq), _rows(dk, a, skv), _rows(dv, a, skv)
+    else:
+        ins = (
+            _hk_in(q[a:b], sq),
+            _hk_in(k[a:b], skv),
+            _hk_in(v[a:b], skv),
+            _hk_in(out[a:b], sq),
+            _hk_in(do[a:b], sq),
+        )
+        gq = (
+            _rows(dq, a, sq)
+            if sq == S
+            else torch.empty((sq, 1, Hq, D), device=q.device, dtype=q.dtype)
+        )
+        gk = (
+            _rows(dk, a, skv)
+            if skv == S
+            else torch.empty((skv, 1, Hk, D), device=q.device, dtype=k.dtype)
+        )
+        gv = (
+            _rows(dv, a, skv)
+            if skv == S
+            else torch.empty((skv, 1, Hk, D), device=q.device, dtype=k.dtype)
+        )
     delta = torch.empty((1, Hq, 1, sq), device=q.device, dtype=torch.float32)
     lneg = torch.empty((1, Hq, 1, sq), device=q.device, dtype=torch.float32)
     n_split = int(ops.hk_attn_dkdv_head_split(D, S, S, 1, Hq, Hk, -1))
@@ -365,11 +399,7 @@ def _hk_backward(ops, do, q, k, v, out, lse, sm_scale: float, dq, dk, dv):
         wsk = wsv = gk
     op = ops.hk_attn_bwd_d64 if D == 64 else ops.hk_attn_bwd_d128
     op(
-        _hk_in(q, sq),
-        _hk_in(k, skv),
-        _hk_in(v, skv),
-        _hk_in(out, sq),
-        _hk_in(do, sq),
+        *ins,
         gq,
         gk,
         gv,
@@ -387,11 +417,9 @@ def _hk_backward(ops, do, q, k, v, out, lse, sm_scale: float, dq, dk, dv):
         float(sm_scale),
         n_split,
     )
-    if sq != S:
-        dq.copy_(gq[:S, 0])
-    if skv != S:
-        dk.copy_(gk[:S, 0])
-        dv.copy_(gv[:S, 0])
+    for g, t in ((gq, dq), (gk, dk), (gv, dv)):
+        if g.data_ptr() != t[a:].data_ptr():
+            t[a:b].copy_(g[:S, 0])
 
 
 def _segments(bounds):
@@ -573,9 +601,9 @@ def _split(segs):
 
 def attn_forward(q, k, v, sm_scale: float, bounds=None, *, segs=None):
     """Causal attention over the documents of a packed row. q [T, Hq, D], k/v [T, Hk, D] (contiguous); ``bounds``
-    lists the documents' token boundaries (or ``segs`` their (start, end) pairs), and tokens outside them are left
-    untouched. Returns (out [T, Hq, D], lse2 [T, Hq] fp32); lse2 is log2 of each row's sum of exp2(scaled scores *
-    log2(e)), as attn_backward reads it.
+    lists the documents' token boundaries (or ``segs`` their (start, end) pairs). Returns (out [T, Hq, D],
+    lse2 [T, Hq] fp32); lse2 is log2 of each row's sum of exp2(scaled scores * log2(e)), as attn_backward reads it.
+    Rows outside the documents hold no defined values.
     """
     S, Hq, D = q.shape
     Hk = k.shape[1]
@@ -585,8 +613,13 @@ def attn_forward(q, k, v, sm_scale: float, bounds=None, *, segs=None):
     out = torch.empty_like(q)
     lse = torch.empty(S, Hq, device=q.device, dtype=torch.float32)
     own, short = _split(segs)
-    for a, b in own:
-        _hk_forward(ops, q[a:b], k[a:b], v[a:b], sm_scale, out[a:b], lse[a:b])
+    for (
+        a,
+        b,
+    ) in (
+        own
+    ):  # in order: each launch may write rows that later documents own and overwrite
+        _hk_forward(ops, q, k, v, sm_scale, out, lse, a, b)
     if short:
         _hk_forward_buckets(
             ops, q, k, v, sm_scale, out, lse, _buckets(short, D, q.device)
@@ -611,25 +644,13 @@ def attn_forward(q, k, v, sm_scale: float, bounds=None, *, segs=None):
 
 
 def attn_backward(do, q, k, v, out, lse, sm_scale: float, bounds=None, *, segs=None):
-    """Gradients of attn_forward: (dq, dk, dv); rows outside the documents are left untouched."""
+    """Gradients of attn_forward: (dq, dk, dv); rows outside the documents hold no defined values."""
     D = q.shape[-1]
     ops = _hk_ops(D, q.dtype)
     dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
     own, short = _split(segs if segs is not None else _segments(bounds))
-    for a, b in own:
-        _hk_backward(
-            ops,
-            do[a:b],
-            q[a:b],
-            k[a:b],
-            v[a:b],
-            out[a:b],
-            lse[a:b],
-            sm_scale,
-            dq[a:b],
-            dk[a:b],
-            dv[a:b],
-        )
+    for a, b in own:  # in order, as in attn_forward
+        _hk_backward(ops, do, q, k, v, out, lse, sm_scale, dq, dk, dv, a, b)
     if short:
         _hk_backward_buckets(
             ops,
