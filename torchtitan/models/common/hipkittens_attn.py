@@ -711,3 +711,36 @@ def varlen_backward(do, q, k, v, out, lse, cu_seqlens, sm_scale: float):
         dk[bounds[-1] :] = 0
         dv[bounds[-1] :] = 0
     return dq, dk, dv
+
+
+# Host copy of the next forward's positions (on by default; TT_HK_HOST_BOUNDS=0 turns it off). The trainer records
+# it before moving the batch to the GPU; the attention metadata then builds the document boundaries on the host
+# instead of a nonzero and a device-to-host copy that wait for the GPU to drain in every micro-batch.
+# TT_HK_HOST_BOUNDS_CHECK=N also builds them on the device for the first N micro-batches and asserts both are equal.
+HOST_BOUNDS = os.environ.get("TT_HK_HOST_BOUNDS", "1") == "1"
+_host_bounds_checks_left = [int(os.environ.get("TT_HK_HOST_BOUNDS_CHECK", "0"))]
+_pending_host_positions: list = []
+
+
+def set_pending_host_positions(
+    positions: torch.Tensor, padding_mask: torch.Tensor | None = None
+) -> None:
+    # Whether the batch has any padding, known on the host: with none, document starts are exactly positions == 0
+    # even when an all-False padding_mask is passed along (as the Megatron loader does).
+    has_padding = (
+        None
+        if padding_mask is None
+        else bool(padding_mask.any())
+        if padding_mask.device.type == "cpu"
+        else True
+    )
+    _pending_host_positions[:] = [(positions, has_padding)]
+
+
+def take_pending_host_positions(num_tokens: int, padding_mask_given: bool = False):
+    if not _pending_host_positions:
+        return None
+    p, has_padding = _pending_host_positions.pop()
+    if padding_mask_given and has_padding is not False:
+        return None
+    return p.reshape(-1) if p.device.type == "cpu" and p.numel() == num_tokens else None
