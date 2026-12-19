@@ -393,6 +393,12 @@ def gpt_trainstation_4b_midtrain_32k(
     config.dataloader.sequence_length = context_len
     config.training.num_tokens_per_microbatch_per_dp_rank = 4 * context_len
     config.training.num_tokens_per_train_step = 128 * context_len
+    # Recomputing every block's forward in the backward costs a quarter of the GEMM time. A block that keeps its
+    # activations instead needs ~11.4 GiB at this micro-batch size; 12 of the 32 fit in a MI355X's 288 GiB
+    # (Phase 1 run, 8x MI355X: peak reserved 95 -> 232 GiB, step time -4.6%).
+    ac = config.activation_checkpoint
+    assert isinstance(ac, RegionAC.Config)
+    ac.num_layers_no_ac = 12
     return config
 
 
