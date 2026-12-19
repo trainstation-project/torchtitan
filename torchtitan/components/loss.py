@@ -585,6 +585,24 @@ class ChunkedLossWrapper(BaseLoss):
             # gradient synchronization into one reduce-scatter at the final chunk
             # by disabling it for chunks 0..N-2.
             if fsdp_enabled:
+                # set_requires_gradient_sync switches the HSDP replicate all-reduce
+                # together with the reduce-scatter. Keep the caller's all-reduce
+                # setting (the trainer turns it off for all but the last
+                # gradient-accumulation group), so that re-enabling sync for the
+                # final chunk does not all-reduce lm_head across replicas on every
+                # micro-batch.
+                # The trainer may keep parameters unsharded until the last
+                # gradient-accumulation group (TT_FSDP_RESHARD_LAST_MICROBATCH); then
+                # lm_head (and a tied embedding) stays unsharded too instead of being
+                # all-gathered again in every group.
+                requires_reshard = all(
+                    getattr(group, "reshard_after_backward", True)
+                    for group in lm_head._get_fsdp_state()._fsdp_param_groups
+                )
+                requires_all_reduce = all(
+                    group.all_reduce_grads
+                    for group in lm_head._get_fsdp_state()._fsdp_param_groups
+                )
                 lm_head.set_reshard_after_forward(False)
                 lm_head.set_reshard_after_backward(False)
                 lm_head.set_requires_gradient_sync(False, recurse=False)
@@ -601,6 +619,9 @@ class ChunkedLossWrapper(BaseLoss):
                 if fsdp_enabled and chunk_index == num_chunks - 1:
                     lm_head.set_requires_gradient_sync(  # pyrefly: ignore[not-callable]
                         True, recurse=False
+                    )
+                    lm_head.set_requires_all_reduce(  # pyrefly: ignore[not-callable]
+                        requires_all_reduce, recurse=False
                     )
 
                 h_chunks = tuple(
@@ -636,7 +657,7 @@ class ChunkedLossWrapper(BaseLoss):
                             grad_accumulator.add(h_chunk.grad)
                             h_chunk.grad = None
 
-            if fsdp_enabled:
+            if fsdp_enabled and requires_reshard:
                 lm_head.set_reshard_after_forward(True)
                 lm_head.set_reshard_after_backward(True)
                 lm_head.reshard()

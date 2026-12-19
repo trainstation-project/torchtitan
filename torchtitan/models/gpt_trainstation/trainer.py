@@ -5,12 +5,19 @@
 # LICENSE file in the root directory of this source tree.
 
 import math
+import time
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
-from typing import Annotated
+from typing import Annotated, Any
 
+import torch
+import torch.distributed as dist
 import tyro
 
+from torchtitan.components.data.collators import TrainerBatch
 from torchtitan.components.loss import ChunkedLossWrapper, CrossEntropyLoss
+from torchtitan.models.common.attention import GQAttention
+from torchtitan.models.utils import quadratic_attention_flops_per_token
 from torchtitan.trainer import Trainer
 
 from . import model_registry
@@ -46,7 +53,125 @@ def _check_tokenizer_fits(trainer: Trainer, vocab_size: int, requested: int) -> 
         )
 
 
-class GptTrainstationTrainer(Trainer):
+def causal_attention_pairs(positions_T: torch.Tensor) -> int:
+    """Query-key pairs causal attention computes over packed tokens whose
+    positions restart at 0 at every document piece (and every row): n (n + 1) / 2
+    for a piece of n tokens."""
+    ends_T = torch.ones_like(positions_T, dtype=torch.bool)
+    ends_T[:-1] = positions_T[1:] == 0
+    n = positions_T[ends_T].to(torch.int64) + 1
+    return int((n * (n + 1) // 2).sum())
+
+
+class _DocumentAttentionMetrics:
+    """Logs ``mfu(%)`` and ``tflops`` counting causal attention within each
+    document piece, from every batch's ``positions``, plus tokens/day and the
+    ETA of ``training.steps``. torchtitan's own values count every
+    ``max_context_length`` row as one full (non-causal) sequence, which with
+    document masking overstates attention several times; they are kept as
+    ``mfu_full_attention(%)`` and ``tflops_full_attention``. The console line
+    still prints torchtitan's values."""
+
+    def _setup_document_attention_metrics(self: Any) -> None:
+        self._attention_pairs = 0
+        # Unknown until the first log: train() loads the checkpoint after this.
+        self._last_logged_step: int | None = None
+        per_pair = 0
+        for layer in self.config.model_spec.model.layers:
+            attention = layer.attention
+            assert isinstance(attention, GQAttention.Config)
+            head_dim = attention.head_dim or attention.dim // attention.n_heads
+            per_pair += quadratic_attention_flops_per_token(
+                num_heads=attention.n_heads,
+                qk_head_dim=head_dim,
+                v_head_dim=head_dim,
+                seq_len=1,
+            )
+        self._attention_flops_per_pair = per_pair
+        # num_flops_per_token holds 6N plus attention over max_context_length keys.
+        self._matmul_flops_per_token = (
+            self.metrics_processor.num_flops_per_token
+            - per_pair * self.config.training.max_context_length
+        )
+        log = self.metrics_processor.log
+
+        def log_with_document_metrics(*args: Any, **kwargs: Any) -> None:
+            # torchtitan's values, computed the way MetricsProcessor.log does.
+            seconds = time.perf_counter() - self.metrics_processor.time_last_log
+            tps = self.metrics_processor.ntokens_since_last_log / (
+                seconds * self.parallel_dims.non_data_parallel_size
+            )
+            full_flops = self.metrics_processor.num_flops_per_token * tps
+            kwargs["extra_metrics"] = {
+                "mfu_full_attention(%)": 100
+                * full_flops
+                / self.metrics_processor.gpu_peak_flops,
+                "tflops_full_attention": full_flops / 1e12,
+                **(kwargs.get("extra_metrics") or {}),
+                **self._document_attention_metrics(),
+            }
+            log(*args, **kwargs)
+
+        self.metrics_processor.log = log_with_document_metrics
+
+    def train(self: Any) -> None:
+        self._setup_document_attention_metrics()
+        super().train()  # pyrefly: ignore [missing-attribute]
+
+    def batch_generator(
+        self: Any, data_iterable: Iterable[TrainerBatch]
+    ) -> Iterator[TrainerBatch]:
+        # pyrefly: ignore [missing-attribute]
+        batches = super().batch_generator(data_iterable)
+        for input_dict in batches:
+            positions_T = input_dict.get("positions")
+            if positions_T is None:
+                # One causal sequence per max_context_length row.
+                seq_len = self.config.training.max_context_length
+                rows = input_dict["labels"].numel() // seq_len
+                self._attention_pairs += rows * seq_len * (seq_len + 1) // 2
+            else:
+                self._attention_pairs += causal_attention_pairs(positions_T)
+            yield input_dict
+
+    def _document_attention_metrics(self: Any) -> dict[str, float]:
+        """Called on every rank at each log step, before MetricsProcessor.log
+        resets its token count and timer."""
+        mp = self.metrics_processor
+        seconds = time.perf_counter() - mp.time_last_log
+        pairs = torch.tensor(
+            float(self._attention_pairs), dtype=torch.float64, device=self.device
+        )
+        world_size = 1
+        if dist.is_initialized():
+            dist.all_reduce(pairs)
+            world_size = dist.get_world_size()
+        non_dp = self.parallel_dims.non_data_parallel_size
+        ntokens = mp.ntokens_since_last_log
+        matmul_flops = self._matmul_flops_per_token * ntokens / non_dp
+        attention_flops = (
+            self._attention_flops_per_pair * pairs.item() / world_size / non_dp
+        )
+        flops_per_device = matmul_flops + attention_flops
+        tokens_per_second = ntokens * (world_size // non_dp) / seconds
+        steps = (
+            1 if self._last_logged_step is None else self.step - self._last_logged_step
+        )
+        self._attention_pairs = 0
+        self._last_logged_step = self.step
+        remaining = max(self.config.training.steps - self.step, 0)
+        return {
+            # Replace torchtitan's mfu(%) and tflops (extra metrics win).
+            "mfu(%)": 100 * flops_per_device / seconds / mp.gpu_peak_flops,
+            "tflops": flops_per_device / seconds / 1e12,
+            "attention_flops(%)": 100 * attention_flops / flops_per_device,
+            "tokens_per_day(B)": tokens_per_second * 86400 / 1e9,
+            "step_time(s)": seconds / steps,
+            "eta(h)": remaining * seconds / steps / 3600,
+        }
+
+
+class GptTrainstationTrainer(_DocumentAttentionMetrics, Trainer):
     """Trainer for a dense standard-parametrization (no muP) flavor whose lr,
     init std and vocab size come from the CLI (``--lr``,
     ``--initializer_range``, ``--vocab_size``)."""
@@ -106,7 +231,7 @@ class GptTrainstationTrainer(Trainer):
         _check_tokenizer_fits(self, vocab_size, config.vocab_size)
 
 
-class GptTrainstationMuPTrainer(Trainer):
+class GptTrainstationMuPTrainer(_DocumentAttentionMetrics, Trainer):
     """Trainer for a dense muP flavor whose muP settings and vocab size come
     from the CLI (``--mup.*``, ``--vocab_size``)."""
 

@@ -37,6 +37,10 @@ DeviceMemStats = namedtuple(
         "max_reserved_pct",
         "num_alloc_retries",
         "num_ooms",
+        "max_allocated_gib",
+        "max_allocated_pct",
+        "max_inactive_split_gib",
+        "fragmentation_pct",
     ],
 )
 
@@ -77,6 +81,16 @@ class DeviceMemoryMonitor:
         num_retries = device_info.get("num_alloc_retries", -1)
         num_ooms = device_info.get("num_ooms", -1)
 
+        max_allocated = device_info.get("allocated_bytes.all.peak", -1)
+        # Cached blocks split by earlier allocations: free, but only reusable by
+        # requests that fit in a fragment.
+        max_inactive_split = device_info.get("inactive_split_bytes.all.peak", -1)
+        # Share of the peak reserved (cached) memory that held no tensors at the
+        # allocation peak.
+        fragmentation_pct = (
+            100 * (1 - max_allocated / max_reserved) if max_reserved > 0 else -1
+        )
+
         if num_retries > 0:
             logger.warning(
                 f"{num_retries} {device_type.upper()} memory allocation retries."
@@ -91,6 +105,10 @@ class DeviceMemoryMonitor:
             max_reserved_pct,
             num_retries,
             num_ooms,
+            self._to_gib(max_allocated),
+            self._to_pct(max_allocated),
+            self._to_gib(max_inactive_split),
+            fragmentation_pct,
         )
 
     def reset_peak_stats(self):
@@ -521,6 +539,10 @@ class MetricsProcessor(Configurable):
             "memory/max_active(%)": device_mem_stats.max_active_pct,
             "memory/max_reserved(GiB)": device_mem_stats.max_reserved_gib,
             "memory/max_reserved(%)": device_mem_stats.max_reserved_pct,
+            "memory/max_allocated(GiB)": device_mem_stats.max_allocated_gib,
+            "memory/max_allocated(%)": device_mem_stats.max_allocated_pct,
+            "memory/max_inactive_split(GiB)": device_mem_stats.max_inactive_split_gib,
+            "memory/fragmentation(%)": device_mem_stats.fragmentation_pct,
             "memory/num_alloc_retries": device_mem_stats.num_alloc_retries,
             "memory/num_ooms": device_mem_stats.num_ooms,
         }
@@ -570,6 +592,8 @@ class MetricsProcessor(Configurable):
             "validation_metrics/memory/max_active(%)": device_mem_stats.max_active_pct,
             "validation_metrics/memory/max_reserved(GiB)": device_mem_stats.max_reserved_gib,
             "validation_metrics/memory/max_reserved(%)": device_mem_stats.max_reserved_pct,
+            "validation_metrics/memory/max_allocated(GiB)": device_mem_stats.max_allocated_gib,
+            "validation_metrics/memory/max_allocated(%)": device_mem_stats.max_allocated_pct,
         }
 
         if extra_metrics:
