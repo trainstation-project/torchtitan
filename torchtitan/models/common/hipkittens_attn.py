@@ -444,8 +444,9 @@ _buckets_cache: dict = (
 
 
 def _buckets(segs, D: int, device):
-    """The batching plan of a row's short documents. A document of n tokens goes to the bucket L = the smallest
-    power of two >= max(n, the launch alignment); every bucket's [L, B] batch is a slice of one flat buffer of N
+    """The batching plan of a row's short documents. A document of n tokens goes to the bucket L = n rounded up
+    to the launch alignment, so it carries fewer than that many padding tokens (power-of-two buckets padded up
+    to 2x, with causal attention work growing as the square); every bucket's [L, B] batch is a slice of one flat buffer of N
     rows (bucket by bucket, position-major within one). Returns (buckets, gather, pad, real_flat, real_src):
     buckets [(L, B, offset)]; gather [N], the packed row each flat row is read from (a padding row reads its
     document's first row, so it holds finite values); pad, the flat padding rows; real_flat / real_src, the flat
@@ -456,7 +457,7 @@ def _buckets(segs, D: int, device):
     align = _align(D)
     groups: dict = {}
     for a, b in segs:
-        L = max(align, 1 << (b - a - 1).bit_length())
+        L = _up(b - a, align)
         groups.setdefault(L, []).append((a, b))
     buckets, gather, pad, real_flat, real_src = [], [], [], [], []
     off = 0
