@@ -755,7 +755,15 @@ def create_varlen_metadata_for_document(
         )
         seq_lengths = torch.diff(packed_cu_seqlens)
 
-        if seq_lengths.numel() > 0:
+        if _HIPKITTENS_ATTN:
+            # The one device-to-host copy per model forward: the HipKittens layers read these boundaries
+            # on the host, so they are recorded once here rather than copied back in every layer.
+            from torchtitan.models.common import hipkittens_attn
+
+            bounds = packed_cu_seqlens.tolist()
+            hipkittens_attn.remember_bounds(packed_cu_seqlens, bounds)
+            max_seqlen = max((b - a for a, b in zip(bounds, bounds[1:])), default=0)
+        elif seq_lengths.numel() > 0:
             # device to host sync but only done once per model forward
             max_seqlen = int(seq_lengths.max().item())
         else:
