@@ -410,9 +410,12 @@ _buckets_cache: dict = (
 
 
 def _buckets(segs, D: int, device):
-    """Short documents grouped by padded length: {L: (src, dst, B)}. A document of n tokens goes to the bucket
-    L = the smallest power of two >= max(n, the launch alignment); src are its packed token rows, dst their rows in
-    the bucket's [L * B] layout (position-major, so a [L, B, ...] tensor viewed as [L * B, ...])."""
+    """The batching plan of a row's short documents. A document of n tokens goes to the bucket L = the smallest
+    power of two >= max(n, the launch alignment); every bucket's [L, B] batch is a slice of one flat buffer of N
+    rows (bucket by bucket, position-major within one). Returns (buckets, gather, pad, real_flat, real_src):
+    buckets [(L, B, offset)]; gather [N], the packed row each flat row is read from (a padding row reads its
+    document's first row, so it holds finite values); pad, the flat padding rows; real_flat / real_src, the flat
+    and packed rows of every real token, in the same order."""
     key = (segs, device)
     if _buckets_cache.get("key") == key:
         return _buckets_cache["value"]
@@ -421,109 +424,143 @@ def _buckets(segs, D: int, device):
     for a, b in segs:
         L = max(align, 1 << (b - a - 1).bit_length())
         groups.setdefault(L, []).append((a, b))
-    value = {}
-    for L, docs in groups.items():
+    buckets, gather, pad, real_flat, real_src = [], [], [], [], []
+    off = 0
+    for L in sorted(groups):
+        docs = groups[L]
         B = len(docs)
-        src = np.concatenate([np.arange(a, b, dtype=np.int64) for a, b in docs])
-        dst = np.concatenate(
-            [np.arange(b - a, dtype=np.int64) * B + j for j, (a, b) in enumerate(docs)]
-        )
-        value[L] = (
-            torch.from_numpy(src).to(device),
-            torch.from_numpy(dst).to(device),
-            B,
-        )
+        g = np.empty((L, B), dtype=np.int64)
+        for j, (a, b) in enumerate(docs):
+            n = b - a
+            g[:n, j] = np.arange(a, b)
+            g[n:, j] = a
+            pos = np.arange(n, dtype=np.int64) * B + j + off
+            real_flat.append(pos)
+            real_src.append(np.arange(a, b, dtype=np.int64))
+            pad.append(np.arange(n, L, dtype=np.int64) * B + j + off)
+        gather.append(g.reshape(-1))
+        buckets.append((L, B, off))
+        off += L * B
+    t = lambda x: torch.from_numpy(np.concatenate(x)).to(device)  # noqa: E731
+    value = (buckets, t(gather), t(pad), t(real_flat), t(real_src))
     _buckets_cache.update(key=key, value=value)
     return value
 
 
-def _pack(t, src, dst, L: int, B: int):
-    """Rows src of a packed [T, H, D] tensor into a zero-padded [L, B, H, D] batch."""
-    p = t.new_zeros((L * B,) + tuple(t.shape[1:]))
-    p[dst] = t[src]
-    return p.view((L, B) + tuple(t.shape[1:]))
+def _gather(t, plan, zero_padding: bool):
+    """All buckets' rows of a packed [T, H, D] tensor in one flat [N, H, D] buffer (one gather); padding rows zeroed
+    only where the kernels need zeros."""
+    _, gather, pad, _, _ = plan
+    p = t.index_select(0, gather)
+    if zero_padding:
+        p.index_fill_(0, pad, 0)
+    return p
 
 
-def _hk_forward_batch(
-    ops, q, k, v, sm_scale: float, out, lse, src, dst, L: int, B: int
-):
-    """B short documents, zero-padded to L tokens, in one hk_attn_fwd launch. Causal attention never reaches the
-    padding after a document, so its real rows are what a launch of its own computes."""
+def _bucket(flat, L: int, B: int, off: int):
+    return flat[off : off + L * B].view((L, B) + tuple(flat.shape[1:]))
+
+
+def _hk_forward_buckets(ops, q, k, v, sm_scale: float, out, lse, plan):
+    """The short documents, zero-padded to their bucket length, one hk_attn_fwd launch per bucket. Causal attention
+    never reaches the padding after a document, so its real rows are what a launch of its own computes; a query row
+    of zeros keeps the padded rows' scores finite."""
+    buckets, _, _, real_flat, real_src = plan
     Hq, D = q.shape[1], q.shape[2]
-    o = torch.empty((L, B, Hq, D), device=q.device, dtype=q.dtype)
-    l = torch.empty((B, Hq, 1, L), device=q.device, dtype=torch.float32)
-    op = ops.hk_attn_fwd_d64 if D == 64 else ops.hk_attn_fwd_d128
-    op(
-        _pack(q, src, dst, L, B),
-        _pack(k, src, dst, L, B),
-        _pack(v, src, dst, L, B),
-        o,
-        l,
-        L,
-        L,
-        B,
-        Hq,
-        k.shape[1],
-        -1,
-        float(sm_scale),
+    qf, kf, vf = (
+        _gather(q, plan, True),
+        _gather(k, plan, False),
+        _gather(v, plan, False),
     )
-    out[src] = o.view(L * B, Hq, D)[dst]
-    lb = l[:, :, 0, :].permute(2, 0, 1).reshape(L * B, Hq)[dst]
+    of = torch.empty_like(qf)
+    lf = torch.empty((qf.shape[0], Hq), device=q.device, dtype=torch.float32)
+    op = ops.hk_attn_fwd_d64 if D == 64 else ops.hk_attn_fwd_d128
+    for L, B, off in buckets:
+        l = torch.empty((B, Hq, 1, L), device=q.device, dtype=torch.float32)
+        op(
+            _bucket(qf, L, B, off),
+            _bucket(kf, L, B, off),
+            _bucket(vf, L, B, off),
+            _bucket(of, L, B, off),
+            l,
+            L,
+            L,
+            B,
+            Hq,
+            k.shape[1],
+            -1,
+            float(sm_scale),
+        )
+        lf[off : off + L * B] = l[:, :, 0, :].permute(2, 0, 1).reshape(L * B, Hq)
+    out.index_copy_(0, real_src, of.index_select(0, real_flat))
+    lb = lf.index_select(0, real_flat)
     ok = (lb > HK_LSE_RANGE[0]) & (lb < HK_LSE_RANGE[1])
-    lse[src] = torch.where(ok, lb * LOG2E, float("inf"))
+    lse.index_copy_(0, real_src, torch.where(ok, lb * LOG2E, float("inf")))
 
 
-def _hk_backward_batch(
-    ops, do, q, k, v, out, lse, sm_scale: float, dq, dk, dv, src, dst, L: int, B: int
-):
-    """Gradients of _hk_forward_batch. Padded rows carry a zero output gradient and lse = 0, so they add nothing to dK/dV."""
+def _hk_backward_buckets(ops, do, q, k, v, out, lse, sm_scale: float, dq, dk, dv, plan):
+    """Gradients of _hk_forward_buckets. Padded rows carry zero queries, a zero output gradient and lse = 0, so
+    their scores are 0 and they add nothing to dK/dV."""
+    buckets, _, pad, real_flat, real_src = plan
     Hq, D = q.shape[1], q.shape[2]
     Hk = k.shape[1]
-    lflat = torch.zeros((L * B, Hq), device=q.device, dtype=torch.float32)
-    lflat[dst] = lse[src] * (1.0 / LOG2E)
-    l = lflat.view(L, B, Hq).permute(1, 2, 0).unsqueeze(2).contiguous()
-    gq = torch.empty((L, B, Hq, D), device=q.device, dtype=q.dtype)
-    gk = torch.empty((L, B, Hk, D), device=q.device, dtype=k.dtype)
-    gv = torch.empty_like(gk)
-    delta = torch.empty((B, Hq, 1, L), device=q.device, dtype=torch.float32)
-    lneg = torch.empty_like(delta)
-    n_split = int(ops.hk_attn_dkdv_head_split(D, L, L, B, Hq, Hk, -1))
-    if n_split not in (1, 2, 4, 5, 8):
-        n_split = 1
-    while n_split > 1 and n_split * L * B * Hk * D * 2 >= 2**32:
-        n_split //= 2
-    if n_split > 1:
-        wsk = torch.empty((n_split * L, B, Hk, D), device=q.device, dtype=k.dtype)
-        wsv = torch.empty_like(wsk)
-    else:
-        wsk = wsv = gk
-    op = ops.hk_attn_bwd_d64 if D == 64 else ops.hk_attn_bwd_d128
-    op(
-        _pack(q, src, dst, L, B),
-        _pack(k, src, dst, L, B),
-        _pack(v, src, dst, L, B),
-        _pack(out, src, dst, L, B),
-        _pack(do, src, dst, L, B),
-        gq,
-        gk,
-        gv,
-        l,
-        delta,
-        lneg,
-        wsk,
-        wsv,
-        L,
-        L,
-        B,
-        Hq,
-        Hk,
-        -1,
-        float(sm_scale),
-        n_split,
+    qf, kf, vf = (
+        _gather(q, plan, True),
+        _gather(k, plan, False),
+        _gather(v, plan, False),
     )
-    dq[src] = gq.view(L * B, Hq, D)[dst]
-    dk[src] = gk.view(L * B, Hk, D)[dst]
-    dv[src] = gv.view(L * B, Hk, D)[dst]
+    of, dof = _gather(out, plan, False), _gather(do, plan, True)
+    lf = lse.index_select(0, plan[1]) * (1.0 / LOG2E)
+    lf.index_fill_(0, pad, 0)
+    gqf, gkf, gvf = torch.empty_like(qf), torch.empty_like(kf), torch.empty_like(vf)
+    op = ops.hk_attn_bwd_d64 if D == 64 else ops.hk_attn_bwd_d128
+    for L, B, off in buckets:
+        l = (
+            lf[off : off + L * B]
+            .view(L, B, Hq)
+            .permute(1, 2, 0)
+            .unsqueeze(2)
+            .contiguous()
+        )
+        delta = torch.empty((B, Hq, 1, L), device=q.device, dtype=torch.float32)
+        lneg = torch.empty_like(delta)
+        n_split = int(ops.hk_attn_dkdv_head_split(D, L, L, B, Hq, Hk, -1))
+        if n_split not in (1, 2, 4, 5, 8):
+            n_split = 1
+        while n_split > 1 and n_split * L * B * Hk * D * 2 >= 2**32:
+            n_split //= 2
+        gk = _bucket(gkf, L, B, off)
+        if n_split > 1:
+            wsk = torch.empty((n_split * L, B, Hk, D), device=q.device, dtype=k.dtype)
+            wsv = torch.empty_like(wsk)
+        else:
+            wsk = wsv = gk
+        op(
+            _bucket(qf, L, B, off),
+            _bucket(kf, L, B, off),
+            _bucket(vf, L, B, off),
+            _bucket(of, L, B, off),
+            _bucket(dof, L, B, off),
+            _bucket(gqf, L, B, off),
+            gk,
+            _bucket(gvf, L, B, off),
+            l,
+            delta,
+            lneg,
+            wsk,
+            wsv,
+            L,
+            L,
+            B,
+            Hq,
+            Hk,
+            -1,
+            float(sm_scale),
+            n_split,
+        )
+    dq.index_copy_(0, real_src, gqf.index_select(0, real_flat))
+    dk.index_copy_(0, real_src, gkf.index_select(0, real_flat))
+    dv.index_copy_(0, real_src, gvf.index_select(0, real_flat))
 
 
 def _split(segs):
@@ -550,8 +587,10 @@ def attn_forward(q, k, v, sm_scale: float, bounds=None, *, segs=None):
     own, short = _split(segs)
     for a, b in own:
         _hk_forward(ops, q[a:b], k[a:b], v[a:b], sm_scale, out[a:b], lse[a:b])
-    for L, (src, dst, B) in _buckets(short, D, q.device).items():
-        _hk_forward_batch(ops, q, k, v, sm_scale, out, lse, src, dst, L, B)
+    if short:
+        _hk_forward_buckets(
+            ops, q, k, v, sm_scale, out, lse, _buckets(short, D, q.device)
+        )
     if (
         segs
     ):  # repair pass: rows HipKittens could not represent (lse = inf) are recomputed here
@@ -591,9 +630,20 @@ def attn_backward(do, q, k, v, out, lse, sm_scale: float, bounds=None, *, segs=N
             dk[a:b],
             dv[a:b],
         )
-    for L, (src, dst, B) in _buckets(short, D, q.device).items():
-        _hk_backward_batch(
-            ops, do, q, k, v, out, lse, sm_scale, dq, dk, dv, src, dst, L, B
+    if short:
+        _hk_backward_buckets(
+            ops,
+            do,
+            q,
+            k,
+            v,
+            out,
+            lse,
+            sm_scale,
+            dq,
+            dk,
+            dv,
+            _buckets(short, D, q.device),
         )
     return dq, dk, dv
 
