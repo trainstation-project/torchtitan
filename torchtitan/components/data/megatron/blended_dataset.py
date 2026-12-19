@@ -98,6 +98,13 @@ class BlendedDataset(torch.utils.data.Dataset):
             **self.datasets[dataset_id][dataset_sample_id],
         }
 
+    def document_lengths(self, idx: int) -> np.ndarray:
+        """Token counts of the document pieces of sample ``idx`` (see
+        ``GPTDataset.document_lengths``)."""
+        return self.datasets[self.dataset_index[idx]].document_lengths(
+            self.dataset_sample_index[idx]
+        )
+
     def _build_indices(self) -> tuple[np.ndarray, np.ndarray]:
         """Build and optionally cache the dataset index and the dataset sample index
 

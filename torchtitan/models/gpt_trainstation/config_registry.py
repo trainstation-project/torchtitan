@@ -21,7 +21,7 @@ from torchtitan.components.optimizer import (
     ParamGroupConfig,
 )
 from torchtitan.config import ParallelismConfig, TrainingConfig
-from torchtitan.distributed.activation_checkpoint import SelectiveAC
+from torchtitan.distributed.activation_checkpoint import RegionAC, SelectiveAC
 from torchtitan.distributed.flex_shard import BucketConfig, ComputeLayout, Owned
 from torchtitan.distributed.parallel_dims import MeshAxisName
 from torchtitan.hf_datasets.text_datasets import DATASETS
@@ -128,6 +128,7 @@ def _dense_pretrain(
     lr_scheduler: LRSchedulersContainer.Config,
     microbatch_size: int,
     steps: int,
+    disable_cuda_graphs: bool = False,
 ) -> Trainer.Config:
     """Pretrain a dense flavor on Megatron data.
 
@@ -168,6 +169,7 @@ def _dense_pretrain(
             max_context_length=context_len,
             max_norm=1.0,
             steps=steps,
+            disable_cuda_graphs=disable_cuda_graphs,
         ),
         checkpoint=CheckpointManager.Config(
             interval=500,
@@ -187,6 +189,7 @@ def _standard_dense_pretrain(
     microbatch_size: int,
     steps: int,
     vocab_size: int | None = None,
+    disable_cuda_graphs: bool = False,
 ) -> GptTrainstationTrainer.Config:
     """Pretrain a dense flavor with standard parametrization (no muP): normal
     init with std ``initializer_range`` and plain AdamW at ``lr``, both
@@ -213,6 +216,7 @@ def _standard_dense_pretrain(
             lr_scheduler=lr_scheduler,
             microbatch_size=microbatch_size,
             steps=steps,
+            disable_cuda_graphs=disable_cuda_graphs,
         ),
     )
 
@@ -311,6 +315,65 @@ def gpt_trainstation_4b(
         microbatch_size=16,
         steps=120000,
     )
+
+
+def gpt_trainstation_4b_128k(
+    seq_len: int | None = 131072,
+) -> GptTrainstationTrainer.Config:
+    """``gpt_trainstation_4b`` continued at 128K context on 8x MI355X, from a
+    DCP checkpoint of the 4b pretraining run (for example
+    trainstation-project/3p5b-6t-pretrain-1.0T on Hugging Face). Run with
+    ``TT_HIPKITTENS_ATTN=1`` (see ``common/hipkittens_attn.py``).
+
+    Command-line settings:
+
+    - ``--checkpoint.initial_load_path``: the checkpoint's ``step-N`` folder
+      (absolute). Only the model loads; the optimizer starts fresh.
+    - ``--dataloader.data_paths``: Megatron prefixes tokenized with the
+      kimi-k3-d1 tokenizer, packed across documents into 128K samples (one
+      causal segment each, as in pretraining).
+    - ``--dataloader.document_masking``: attention within documents instead;
+      add ``--dataloader.balance_window 32`` so the ranks of each micro-batch
+      get samples of similar attention cost.
+
+    One 128K sequence per GPU and micro-batch, 32 sequences (4M tokens) per
+    step. torch.compile, FSDP keeps parameters unsharded between forward and
+    backward, and attention outputs are kept while the rest of each block is
+    recomputed. Nothing is saved by default (``checkpoint.load_only``).
+    """
+    config = _standard_dense_pretrain(
+        "4b_128k",
+        seq_len=seq_len,
+        lr=3e-4,
+        initializer_range=0.02,
+        attn_backend="varlen",
+        vocab_size=162816,
+        lr_scheduler=LRSchedulersContainer.Config(
+            warmup_steps=100,
+            decay_ratio=0.2,
+            decay_type="linear",
+            min_lr_factor=0.1,
+        ),
+        microbatch_size=1,
+        steps=2000,
+        # Varlen document metadata is dynamic (no max_num_documents).
+        disable_cuda_graphs=True,
+    )
+    config.training.num_tokens_per_train_step = 32 * config.training.max_context_length
+    config.compile.enable = True
+    config.parallelism.fsdp_reshard_after_forward = "never"
+    config.activation_checkpoint = RegionAC.Config(
+        save_regions=["attention.inner_attention"]
+    )
+    config.metrics.log_freq = 1
+    config.checkpoint = CheckpointManager.Config(
+        enable=True,
+        load_only=True,
+        initial_load_model_only=True,
+        interval=500,
+        last_save_model_only=True,
+    )
+    return config
 
 
 def gpt_trainstation_7b(

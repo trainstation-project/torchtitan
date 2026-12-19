@@ -18,7 +18,9 @@ a 2-stage split sees every FFN type:
 
 ``130m`` is a dense 24-layer model with about 130M non-embedding parameters.
 ``2b`` is a dense 32-layer model with about 2.2B non-embedding parameters,
-without muP.
+without muP. ``4b`` is a dense 32-layer model with about 3.1B non-embedding
+parameters, without muP; ``4b_128k`` is the same model with a 128K maximum
+context, for continuing its checkpoints at long context.
 """
 
 import math
@@ -445,6 +447,8 @@ gpt_trainstation_configs = {
     "130m": (_dense_130m, 4096),
     "2b": (_dense_2b, 4096),
     "4b": (_dense_4b, 4096),
+    # 4b continued at long context: same weights, longer maximum context.
+    "4b_128k": (_dense_4b, 131072),
     "7b": (_dense_7b, 4096),
 }
 
