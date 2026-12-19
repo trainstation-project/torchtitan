@@ -17,6 +17,8 @@
 #   DATA_CACHE_PATH  sample index cache (default ./outputs/megatron-cache/<blend name>)
 #   BALANCE_WINDOW   global micro-batches per cost-balancing window (default 32; 0 disables)
 #   NGPU, LOG_RANK   forwarded to run_train.sh (defaults 8 and 0)
+#   CONFIG           config_registry function (default gpt_trainstation_4b_midtrain_32k;
+#                    gpt_trainstation_4b_midtrain_32k_resume continues the pretraining run's optimizer and LR)
 #
 # The full phase is 29,802 steps of 4M tokens (125B tokens): --training.steps 29802.
 # To save checkpoints add --checkpoint.no-load-only (and --checkpoint.interval N); the config
@@ -50,7 +52,7 @@ if ! command -v ninja >/dev/null; then
 fi
 
 export TT_HIPKITTENS_ATTN=1 HIPKITTENS_LIB
-MODULE=gpt_trainstation CONFIG=gpt_trainstation_4b_midtrain_32k exec ./run_train.sh \
+MODULE=gpt_trainstation CONFIG="${CONFIG:-gpt_trainstation_4b_midtrain_32k}" exec ./run_train.sh \
     --checkpoint.initial_load_path "${CKPT}" \
     --dataloader.data_paths "${DATA_PATHS}" \
     --dataloader.data_weights "${WEIGHTS[@]}" \
