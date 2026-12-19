@@ -17,8 +17,9 @@ BLOCK = 2048
 
 @triton.jit
 def _fwd(h_ptr, o_ptr, n, BLOCK: tl.constexpr):
-    pid = tl.program_id(0)
-    offs = pid * BLOCK + tl.arange(0, BLOCK)
+    # 64-bit offsets: with 4 x 32K tokens per micro-batch the pair offsets pass 2**31.
+    pid = tl.program_id(0).to(tl.int64)
+    offs = pid * BLOCK + tl.arange(0, BLOCK).to(tl.int64)
     mask = offs < n
     pair = tl.load(
         h_ptr + (offs * 2)[:, None] + tl.arange(0, 2)[None, :],
@@ -32,8 +33,9 @@ def _fwd(h_ptr, o_ptr, n, BLOCK: tl.constexpr):
 
 @triton.jit
 def _bwd(h_ptr, do_ptr, dh_ptr, n, BLOCK: tl.constexpr):
-    pid = tl.program_id(0)
-    offs = pid * BLOCK + tl.arange(0, BLOCK)
+    # 64-bit offsets: with 4 x 32K tokens per micro-batch the pair offsets pass 2**31.
+    pid = tl.program_id(0).to(tl.int64)
+    offs = pid * BLOCK + tl.arange(0, BLOCK).to(tl.int64)
     mask = offs < n
     pair_offs = (offs * 2)[:, None] + tl.arange(0, 2)[None, :]
     pair = tl.load(h_ptr + pair_offs, mask=mask[:, None], other=0.0).to(tl.float32)
