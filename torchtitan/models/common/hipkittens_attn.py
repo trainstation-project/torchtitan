@@ -12,12 +12,12 @@ layout), grouped-query heads, bf16, head dim 64 or 128. HipKittens takes one doc
 library is loaded from HIPKITTENS_LIB (Primus-Turbo's primus_turbo/pytorch/_C*.so; Primus-Turbo itself does not
 have to be importable).
 
-Kernel choice by document length: one HipKittens call per document costs ~170 host-side ops per document and
-layer, so rows of many short documents (hundreds per row) are host-bound. Documents shorter than
-TT_HIPKITTENS_MIN_LEN tokens (default 16384; 0 sends every document to HipKittens) are gathered and run in one
-call of torch's varlen flash attention (aten._flash_attention_forward/backward); longer ones stay on HipKittens.
-At 4096 a Phase 1 run had gradient-norm spikes (2 of 24 steps) that 16384 and all-HipKittens did not; not yet
-explained, so 4096 is not the default.
+Short documents batched: one HipKittens call per document costs ~170 host-side ops per document and layer, so rows
+of many short documents (hundreds per row) are host-bound. Documents shorter than TT_HIPKITTENS_MIN_LEN tokens
+(default 4096; 0 gives every document a launch of its own) are grouped by length into power-of-two buckets and run
+as one batched HipKittens launch per bucket, zero-padded to the bucket length: causal attention never reaches the
+padding after a document, and padded rows add nothing to the gradients. Same kernels throughout; no other
+attention implementation (torch's varlen flash attention on ROCm gave intermittent wrong gradients).
 
 HipKittens' forward keeps no running maximum in the softmax, so rows with very large scores overflow fp32
 (about 0.3% of rows on Granite-4.1-3B). Those rows get lse = inf here and a Triton kernel recomputes them with the
@@ -33,7 +33,7 @@ import triton
 import triton.language as tl
 
 LOG2E = 1.4426950408889634
-HK_MIN_LEN = int(os.environ.get("TT_HIPKITTENS_MIN_LEN", "16384"))
+HK_MIN_LEN = int(os.environ.get("TT_HIPKITTENS_MIN_LEN", "4096"))
 
 
 @triton.jit
@@ -398,6 +398,142 @@ def _segments(bounds):
     return tuple((a, b) for a, b in zip(bounds[:-1], bounds[1:]) if b > a)
 
 
+def _align(D: int) -> int:
+    """Sequence length every HipKittens launch is padded to a multiple of (forward and backward)."""
+    b = _hk["blocks"][D]
+    return math.lcm(*b.values())
+
+
+_buckets_cache: dict = (
+    {}
+)  # the last row layout's buckets, reused by every layer and the backward
+
+
+def _buckets(segs, D: int, device):
+    """Short documents grouped by padded length: {L: (src, dst, B)}. A document of n tokens goes to the bucket
+    L = the smallest power of two >= max(n, the launch alignment); src are its packed token rows, dst their rows in
+    the bucket's [L * B] layout (position-major, so a [L, B, ...] tensor viewed as [L * B, ...])."""
+    key = (segs, device)
+    if _buckets_cache.get("key") == key:
+        return _buckets_cache["value"]
+    align = _align(D)
+    groups: dict = {}
+    for a, b in segs:
+        L = max(align, 1 << (b - a - 1).bit_length())
+        groups.setdefault(L, []).append((a, b))
+    value = {}
+    for L, docs in groups.items():
+        B = len(docs)
+        src = np.concatenate([np.arange(a, b, dtype=np.int64) for a, b in docs])
+        dst = np.concatenate(
+            [np.arange(b - a, dtype=np.int64) * B + j for j, (a, b) in enumerate(docs)]
+        )
+        value[L] = (
+            torch.from_numpy(src).to(device),
+            torch.from_numpy(dst).to(device),
+            B,
+        )
+    _buckets_cache.update(key=key, value=value)
+    return value
+
+
+def _pack(t, src, dst, L: int, B: int):
+    """Rows src of a packed [T, H, D] tensor into a zero-padded [L, B, H, D] batch."""
+    p = t.new_zeros((L * B,) + tuple(t.shape[1:]))
+    p[dst] = t[src]
+    return p.view((L, B) + tuple(t.shape[1:]))
+
+
+def _hk_forward_batch(
+    ops, q, k, v, sm_scale: float, out, lse, src, dst, L: int, B: int
+):
+    """B short documents, zero-padded to L tokens, in one hk_attn_fwd launch. Causal attention never reaches the
+    padding after a document, so its real rows are what a launch of its own computes."""
+    Hq, D = q.shape[1], q.shape[2]
+    o = torch.empty((L, B, Hq, D), device=q.device, dtype=q.dtype)
+    l = torch.empty((B, Hq, 1, L), device=q.device, dtype=torch.float32)
+    op = ops.hk_attn_fwd_d64 if D == 64 else ops.hk_attn_fwd_d128
+    op(
+        _pack(q, src, dst, L, B),
+        _pack(k, src, dst, L, B),
+        _pack(v, src, dst, L, B),
+        o,
+        l,
+        L,
+        L,
+        B,
+        Hq,
+        k.shape[1],
+        -1,
+        float(sm_scale),
+    )
+    out[src] = o.view(L * B, Hq, D)[dst]
+    lb = l[:, :, 0, :].permute(2, 0, 1).reshape(L * B, Hq)[dst]
+    ok = (lb > HK_LSE_RANGE[0]) & (lb < HK_LSE_RANGE[1])
+    lse[src] = torch.where(ok, lb * LOG2E, float("inf"))
+
+
+def _hk_backward_batch(
+    ops, do, q, k, v, out, lse, sm_scale: float, dq, dk, dv, src, dst, L: int, B: int
+):
+    """Gradients of _hk_forward_batch. Padded rows carry a zero output gradient and lse = 0, so they add nothing to dK/dV."""
+    Hq, D = q.shape[1], q.shape[2]
+    Hk = k.shape[1]
+    lflat = torch.zeros((L * B, Hq), device=q.device, dtype=torch.float32)
+    lflat[dst] = lse[src] * (1.0 / LOG2E)
+    l = lflat.view(L, B, Hq).permute(1, 2, 0).unsqueeze(2).contiguous()
+    gq = torch.empty((L, B, Hq, D), device=q.device, dtype=q.dtype)
+    gk = torch.empty((L, B, Hk, D), device=q.device, dtype=k.dtype)
+    gv = torch.empty_like(gk)
+    delta = torch.empty((B, Hq, 1, L), device=q.device, dtype=torch.float32)
+    lneg = torch.empty_like(delta)
+    n_split = int(ops.hk_attn_dkdv_head_split(D, L, L, B, Hq, Hk, -1))
+    if n_split not in (1, 2, 4, 5, 8):
+        n_split = 1
+    while n_split > 1 and n_split * L * B * Hk * D * 2 >= 2**32:
+        n_split //= 2
+    if n_split > 1:
+        wsk = torch.empty((n_split * L, B, Hk, D), device=q.device, dtype=k.dtype)
+        wsv = torch.empty_like(wsk)
+    else:
+        wsk = wsv = gk
+    op = ops.hk_attn_bwd_d64 if D == 64 else ops.hk_attn_bwd_d128
+    op(
+        _pack(q, src, dst, L, B),
+        _pack(k, src, dst, L, B),
+        _pack(v, src, dst, L, B),
+        _pack(out, src, dst, L, B),
+        _pack(do, src, dst, L, B),
+        gq,
+        gk,
+        gv,
+        l,
+        delta,
+        lneg,
+        wsk,
+        wsv,
+        L,
+        L,
+        B,
+        Hq,
+        Hk,
+        -1,
+        float(sm_scale),
+        n_split,
+    )
+    dq[src] = gq.view(L * B, Hq, D)[dst]
+    dk[src] = gk.view(L * B, Hk, D)[dst]
+    dv[src] = gv.view(L * B, Hk, D)[dst]
+
+
+def _split(segs):
+    """(documents with a HipKittens launch of their own, documents batched by length)."""
+    return (
+        tuple(s for s in segs if s[1] - s[0] >= HK_MIN_LEN),
+        tuple(s for s in segs if s[1] - s[0] < HK_MIN_LEN),
+    )
+
+
 def attn_forward(q, k, v, sm_scale: float, bounds=None, *, segs=None):
     """Causal attention over the documents of a packed row. q [T, Hq, D], k/v [T, Hk, D] (contiguous); ``bounds``
     lists the documents' token boundaries (or ``segs`` their (start, end) pairs), and tokens outside them are left
@@ -411,8 +547,11 @@ def attn_forward(q, k, v, sm_scale: float, bounds=None, *, segs=None):
         segs = _segments(bounds)
     out = torch.empty_like(q)
     lse = torch.empty(S, Hq, device=q.device, dtype=torch.float32)
-    for a, b in segs:
+    own, short = _split(segs)
+    for a, b in own:
         _hk_forward(ops, q[a:b], k[a:b], v[a:b], sm_scale, out[a:b], lse[a:b])
+    for L, (src, dst, B) in _buckets(short, D, q.device).items():
+        _hk_forward_batch(ops, q, k, v, sm_scale, out, lse, src, dst, L, B)
     if (
         segs
     ):  # repair pass: rows HipKittens could not represent (lse = inf) are recomputed here
@@ -434,9 +573,11 @@ def attn_forward(q, k, v, sm_scale: float, bounds=None, *, segs=None):
 
 def attn_backward(do, q, k, v, out, lse, sm_scale: float, bounds=None, *, segs=None):
     """Gradients of attn_forward: (dq, dk, dv); rows outside the documents are left untouched."""
-    ops = _hk_ops(q.shape[-1], q.dtype)
+    D = q.shape[-1]
+    ops = _hk_ops(D, q.dtype)
     dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
-    for a, b in segs if segs is not None else _segments(bounds):
+    own, short = _split(segs if segs is not None else _segments(bounds))
+    for a, b in own:
         _hk_backward(
             ops,
             do[a:b],
@@ -450,62 +591,17 @@ def attn_backward(do, q, k, v, out, lse, sm_scale: float, bounds=None, *, segs=N
             dk[a:b],
             dv[a:b],
         )
+    for L, (src, dst, B) in _buckets(short, D, q.device).items():
+        _hk_backward_batch(
+            ops, do, q, k, v, out, lse, sm_scale, dq, dk, dv, src, dst, L, B
+        )
     return dq, dk, dv
 
 
-_short = (
-    {}
-)  # the last row layout's short-document gather index, reused by every layer and the backward
-
-
-def _split(bounds, device):
-    """(long segments, short-document gather) of a packed row: the gather is None or (token index, cu_seqlens,
-    longest length) of the documents shorter than HK_MIN_LEN, concatenated."""
-    segs = _segments(bounds)
-    long_segs = tuple(s for s in segs if s[1] - s[0] >= HK_MIN_LEN)
-    short_segs = tuple(s for s in segs if s[1] - s[0] < HK_MIN_LEN)
-    if not short_segs:
-        return long_segs, None
-    key = (short_segs, device)
-    if _short.get("key") != key:
-        lens = np.array([b - a for a, b in short_segs], dtype=np.int64)
-        idx = np.concatenate([np.arange(a, b, dtype=np.int64) for a, b in short_segs])
-        cu = np.concatenate([[0], np.cumsum(lens)]).astype(np.int32)
-        _short.update(
-            key=key,
-            gather=(
-                torch.from_numpy(idx).to(device),
-                torch.from_numpy(cu).to(device),
-                int(lens.max()),
-            ),
-        )
-    return long_segs, _short["gather"]
-
-
 def varlen_forward(q, k, v, cu_seqlens, sm_scale: float):
-    """attn_forward for documents packed along dim 0 (cu_seqlens as in flash-attn). Returns (out, lse): lse2 in
-    the rows of documents on HipKittens, the natural-log LSE of torch's varlen kernel in the rows of short ones
-    (each backward reads only its own rows)."""
+    """attn_forward for documents packed along dim 0 (cu_seqlens as in flash-attn). Returns (out, lse2)."""
     bounds = cu_seqlens.tolist()
-    long_segs, short = _split(bounds, q.device)
-    out, lse = attn_forward(q, k, v, sm_scale, segs=long_segs)
-    if short is not None:
-        idx, cu, longest = short
-        o, l, *_ = torch.ops.aten._flash_attention_forward(
-            q[idx],
-            k[idx],
-            v[idx],
-            cu,
-            cu,
-            longest,
-            longest,
-            0.0,
-            True,
-            False,
-            scale=sm_scale,
-        )
-        out[idx] = o
-        lse[idx] = l.t()
+    out, lse = attn_forward(q, k, v, sm_scale, segs=_segments(bounds))
     if bounds[-1] < q.shape[0]:  # padding after the last document
         out[bounds[-1] :] = 0
         lse[bounds[-1] :] = 0
@@ -515,31 +611,7 @@ def varlen_forward(q, k, v, cu_seqlens, sm_scale: float):
 def varlen_backward(do, q, k, v, out, lse, cu_seqlens, sm_scale: float):
     """attn_backward for documents packed along dim 0. Returns (dq, dk, dv)."""
     bounds = cu_seqlens.tolist()
-    long_segs, short = _split(bounds, q.device)
-    dq, dk, dv = attn_backward(do, q, k, v, out, lse, sm_scale, segs=long_segs)
-    if short is not None:
-        idx, cu, longest = short
-        # Without dropout the kernel reads neither the RNG state nor the unused tensor.
-        rng, unused = torch.zeros(2, dtype=torch.int64, device=q.device), torch.empty(
-            0, device=q.device
-        )
-        dq[idx], dk[idx], dv[idx] = torch.ops.aten._flash_attention_backward(
-            do[idx],
-            q[idx],
-            k[idx],
-            v[idx],
-            out[idx],
-            lse[idx].t().contiguous(),
-            cu,
-            cu,
-            longest,
-            longest,
-            0.0,
-            True,
-            rng,
-            unused,
-            scale=sm_scale,
-        )
+    dq, dk, dv = attn_backward(do, q, k, v, out, lse, sm_scale, segs=_segments(bounds))
     if bounds[-1] < q.shape[0]:
         dq[bounds[-1] :] = 0
         dk[bounds[-1] :] = 0
