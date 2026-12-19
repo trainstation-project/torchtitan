@@ -10,8 +10,9 @@ ignores a file whose validators do not match the running versions).
 | `results_mi355x_4x32k.csv` | 4 x 32K tokens (the config's default; 8 GPUs, no gradient accumulation) | 8-GPU A/B: +2.9% tokens/s |
 | `results_mi355x_1x32k.csv` | 1 x 32K tokens (`--training.num_tokens_per_microbatch_per_dp_rank 32768`, e.g. 32 GPUs with 7 accumulation steps) | 32-GPU paired test: +2.4% step time |
 
-Use with `midtrain_phase1.sh`: `TUNABLEOP_RESULTS=scripts/gpt_trainstation/tunableop/results_mi355x_4x32k.csv`. It
-copies the file to a private directory per run (one `results<device>.csv` per local GPU) and sets
+`midtrain_phase1.sh` uses them by default: the 1x32K file when the run passes
+`--training.num_tokens_per_microbatch_per_dp_rank 32768`, else the 4x32K file (`TUNABLEOP_RESULTS=<file>` picks
+another, `TUNABLEOP_RESULTS=none` turns TunableOp off). It copies the file to a private directory per run (one `results<device>.csv` per local GPU) and sets
 `PYTORCH_TUNABLEOP_ENABLED=1 PYTORCH_TUNABLEOP_TUNING=0 PYTORCH_TUNABLEOP_FILENAME=<dir>/results%d.csv`, so runs never
 write to the shared copy. Multi-node launches set the same variables on every node with a node-local copy.
 
