@@ -869,6 +869,54 @@ def test_cost_balanced_sampler_evens_out_replicas() -> None:
     assert worst(balanced) == 107.0
 
 
+def test_cost_balanced_sampler_evens_out_replicas_with_several_samples_each() -> None:
+    # 4 samples per replica and micro-batch, 8 replicas: within a micro-batch of
+    # 32 neighbors in cost, the greedy dealing (heaviest first, to the replica
+    # with the lowest total) evens out each replica's sum.
+    def cost(i):
+        return float((i * 2654435761) % 1000 + 1)
+
+    def balanced(rank):
+        return CostBalancedBatchSampler(
+            total_samples=512,
+            consumed_samples=0,
+            micro_batch_size=4,
+            num_replicas=8,
+            rank=rank,
+            window=8,
+            cost=cost,
+            seed=0,
+        )
+
+    def imbalance(micro_batches):
+        """Mean over micro-batches of the slowest replica's cost over the mean's."""
+        ratios = []
+        for mb in micro_batches:
+            totals = [sum(cost(i) for i in replica) for replica in mb]
+            ratios.append(max(totals) / (sum(totals) / len(totals)))
+        return sum(ratios) / len(ratios)
+
+    dealt = _all_micro_batches(balanced, 8)
+    assert all(len(replica) == 4 for mb in dealt for replica in mb)
+    # The same groups of 32, filled in order (4 consecutive samples per replica):
+    # sorting alone leaves the heaviest 4 on replica 0.
+    in_order = [
+        [
+            sorted(sum(mb, []), key=cost, reverse=True)[r * 4 : (r + 1) * 4]
+            for r in range(8)
+        ]
+        for mb in dealt
+    ]
+    plain = [
+        [list(range(g + r * 4, g + (r + 1) * 4)) for r in range(8)]
+        for g in range(0, 512, 32)
+    ]
+    # Dealt: the slowest replica within 2% of the mean. Sorting alone, or plain
+    # order, leaves it about 22% above the mean.
+    assert imbalance(dealt) < 1.02
+    assert imbalance(in_order) > 1.15 and imbalance(plain) > 1.15
+
+
 def test_cost_balanced_sampler_resumes_mid_window() -> None:
     def sampler(consumed):
         return CostBalancedBatchSampler(
