@@ -19,6 +19,8 @@
 #   NGPU, LOG_RANK   forwarded to run_train.sh (defaults 8 and 0)
 #   CONFIG           config_registry function (default gpt_trainstation_4b_midtrain_32k;
 #                    gpt_trainstation_4b_midtrain_32k_resume continues the pretraining run's optimizer and LR)
+#   TUNABLEOP_RESULTS  a TunableOp results file from scripts/gpt_trainstation/tunableop/ for the run's
+#                    micro-batch size (see the README there); unset uses the default GEMM kernels
 #
 # The full phase is 29,802 steps of 4M tokens (125B tokens): --training.steps 29802.
 # To save checkpoints add --checkpoint.no-load-only (and --checkpoint.interval N); the config
@@ -52,6 +54,13 @@ if ! command -v ninja >/dev/null; then
 fi
 
 export TT_HIPKITTENS_ATTN=1 HIPKITTENS_LIB
+if [[ -n "${TUNABLEOP_RESULTS:-}" ]]; then
+    # One read-only copy per local GPU, private to this run (TunableOp reads results<device>.csv).
+    TUNE_DIR="$(mktemp -d)"
+    for ((i = 0; i < ${NGPU:-8}; i++)); do cp "${TUNABLEOP_RESULTS}" "${TUNE_DIR}/results${i}.csv"; done
+    export PYTORCH_TUNABLEOP_ENABLED=1 PYTORCH_TUNABLEOP_TUNING=0
+    export PYTORCH_TUNABLEOP_FILENAME="${TUNE_DIR}/results%d.csv"
+fi
 MODULE=gpt_trainstation CONFIG="${CONFIG:-gpt_trainstation_4b_midtrain_32k}" exec ./run_train.sh \
     --checkpoint.initial_load_path "${CKPT}" \
     --dataloader.data_paths "${DATA_PATHS}" \
