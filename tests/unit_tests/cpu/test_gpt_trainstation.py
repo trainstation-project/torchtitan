@@ -10,6 +10,7 @@ import pytest
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torchtitan.components.data.pretokenized import BalancedPackedSFTDataLoader
 from torchtitan.components.tokenizer import HuggingFaceTokenizer
 from torchtitan.config import ConfigManager
 
@@ -21,6 +22,8 @@ from torchtitan.models.gpt_trainstation.config_registry import (
     gpt_trainstation_130m,
     gpt_trainstation_2b,
     gpt_trainstation_4b,
+    gpt_trainstation_4b_128k,
+    gpt_trainstation_4b_sft,
     gpt_trainstation_debugmodel,
     gpt_trainstation_debugmodel_megatron,
     mup_adamw_optimizer,
@@ -545,3 +548,15 @@ def test_4b_defaults_without_cli_overrides(monkeypatch) -> None:
         0.02,
         162816,
     )
+
+
+def test_4b_sft_is_the_128k_setup_on_pretokenized_chat_data() -> None:
+    sft, base = gpt_trainstation_4b_sft(), gpt_trainstation_4b_128k()
+    assert isinstance(sft.dataloader, BalancedPackedSFTDataLoader.Config)
+    assert sft.training.num_tokens_per_train_step == -1
+    kwargs = [g.optimizer_kwargs for g in sft.optimizer.param_groups]
+    assert [k["lr"] for k in kwargs] == [sft.lr, sft.lr] == [1e-5, 1e-5]
+    for field in ("compile", "activation_checkpoint", "checkpoint", "parallelism"):
+        assert getattr(sft, field) == getattr(base, field)
+    assert sft.model_spec.model.vocab_size == base.model_spec.model.vocab_size == 162816
+    assert sft.training.max_context_length == 131072
