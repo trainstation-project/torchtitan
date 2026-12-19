@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, NamedTuple
 
+import os
 import spmd_types as spmd
 import torch
 import torch.nn.functional as F
@@ -101,6 +102,64 @@ def varlen_attn(*args, **kwargs):
 )
 def varlen_attn_with_lse(*args, **kwargs):
     return _varlen_attn(*args, return_aux=VarlenAuxRequest(lse=True), **kwargs)
+
+
+_HIPKITTENS_ATTN = os.environ.get("TT_HIPKITTENS_ATTN", "0") == "1"
+# TT_HIPKITTENS_ATTN=1: causal varlen attention with AMD's HipKittens kernels (hipkittens_attn.py) as
+# torch.library custom ops, opaque to torch.compile, so compile keeps fullgraph=True around them.
+@torch.library.custom_op("hipkittens::attn_fwd", mutates_args=())
+def _hipkittens_attn_fwd(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, cu_seqlens: torch.Tensor, scale: float
+) -> tuple[torch.Tensor, torch.Tensor]:
+    from torchtitan.models.common import hipkittens_attn
+
+    return hipkittens_attn.varlen_forward(q.contiguous(), k.contiguous(), v.contiguous(), cu_seqlens, scale)
+
+
+@_hipkittens_attn_fwd.register_fake
+def _(q, k, v, cu_seqlens, scale):
+    return torch.empty_like(q), q.new_empty(q.shape[:2], dtype=torch.float32)
+
+
+@torch.library.custom_op("hipkittens::attn_bwd", mutates_args=())
+def _hipkittens_attn_bwd(
+    do: torch.Tensor, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, out: torch.Tensor, lse: torch.Tensor,
+    cu_seqlens: torch.Tensor, scale: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    from torchtitan.models.common import hipkittens_attn
+
+    return hipkittens_attn.varlen_backward(
+        do.contiguous(), q.contiguous(), k.contiguous(), v.contiguous(), out, lse, cu_seqlens, scale
+    )
+
+
+@_hipkittens_attn_bwd.register_fake
+def _(do, q, k, v, out, lse, cu_seqlens, scale):
+    return torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
+
+
+def _hipkittens_attn_setup(ctx, inputs, output):
+    q, k, v, cu_seqlens, scale = inputs
+    out, lse = output
+    ctx.save_for_backward(q, k, v, out, lse, cu_seqlens)
+    ctx.scale = scale
+
+
+def _hipkittens_attn_backward(ctx, d_out, d_lse):
+    q, k, v, out, lse, cu_seqlens = ctx.saved_tensors
+    dq, dk, dv = _hipkittens_attn_bwd(d_out, q, k, v, out, lse, cu_seqlens, ctx.scale)
+    return dq, dk, dv, None, None
+
+
+_hipkittens_attn_fwd.register_autograd(_hipkittens_attn_backward, setup_context=_hipkittens_attn_setup)
+
+
+@spmd.no_typecheck(out_types=spmd.PartitionSpec(("dp", "cp"), "tp", None))
+def hipkittens_varlen_attn(q_THK, k_THK, v_THV, cu_seqlens, scale):
+    if scale is None:
+        scale = q_THK.shape[-1] ** -0.5
+    out, _ = _hipkittens_attn_fwd(q_THK, k_THK, v_THV, cu_seqlens, float(scale))
+    return out
 
 
 def local_head_split(
@@ -197,6 +256,22 @@ class VarlenInnerAttention(InnerAttention):
         # Forward enable_gqa from GQAttention when Q and KV head counts differ
         if kwargs.get("enable_gqa", False):
             varlen_kwargs["enable_gqa"] = True
+
+        # TT_HIPKITTENS_ATTN=1: AMD's HipKittens kernels (hipkittens_attn.py) for causal attention on MI355X.
+        if (
+            _HIPKITTENS_ATTN
+            and out_transform is None
+            and tuple(self.window_size) == (-1, 0)
+            and (cu_seq_q is cu_seq_k or torch.equal(cu_seq_q, cu_seq_k))
+        ):
+            out_THV = hipkittens_varlen_attn(
+                q_THK.to(torch.bfloat16),
+                k_THK.to(torch.bfloat16),
+                v_THV.to(torch.bfloat16),
+                cu_seq_q,
+                scale,
+            )
+            return out_THV.to(q_THK.dtype)
 
         varlen_attn_fn = varlen_attn if out_transform is None else varlen_attn_with_lse
 
