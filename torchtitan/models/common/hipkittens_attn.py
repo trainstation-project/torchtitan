@@ -214,6 +214,12 @@ def _head_perm(Hq: int, Hk: int, device):
 _table_cache = {}
 
 
+def _upload(a: np.ndarray, device):
+    """A host array to the device without waiting for the GPU: a copy from pageable memory blocks the
+    host until the stream drains, a copy from pinned memory is queued like a kernel."""
+    return torch.from_numpy(a).pin_memory().to(device, non_blocking=True)
+
+
 def _block_table(segs, block: int, device):
     """int32 [n_blocks, 3] rows of (document's first token, document length, block index in the document),
     one per ``block``-token block of every document in ``segs`` (a tuple of (first token, end) pairs),
@@ -230,8 +236,8 @@ def _block_table(segs, block: int, device):
             n = -(-(b - a) // block)
             rows += [(a, b - a, i, i) for i in range(n)]
         rows.sort(key=lambda r: -r[3])
-        table = torch.tensor(
-            [r[:3] for r in rows], dtype=torch.int32, device=device
+        table = _upload(
+            np.array([r[:3] for r in rows], dtype=np.int32), device
         ).reshape(-1, 3)
         if len(_table_cache) >= 256:
             _table_cache.clear()
@@ -469,7 +475,7 @@ def _buckets(segs, D: int, device):
         gather.append(g.reshape(-1))
         buckets.append((L, B, off))
         off += L * B
-    t = lambda x: torch.from_numpy(np.concatenate(x)).to(device)  # noqa: E731
+    t = lambda x: _upload(np.concatenate(x), device)  # noqa: E731
     value = (buckets, t(gather), t(pad), t(real_flat), t(real_src))
     _buckets_cache.update(key=key, value=value)
     return value
@@ -669,9 +675,25 @@ def attn_backward(do, q, k, v, out, lse, sm_scale: float, bounds=None, *, segs=N
     return dq, dk, dv
 
 
+_host_bounds: dict = {}
+
+
+def remember_bounds(cu_seqlens: torch.Tensor, bounds: list) -> None:
+    """Record the host copy of a micro-batch's cu_seqlens when its attention metadata is built (one
+    device-to-host copy there). Every layer's forward and backward then reads it here instead of
+    copying cu_seqlens to the host again, which would wait for the GPU to drain each time."""
+    _host_bounds.clear()
+    _host_bounds[(cu_seqlens.data_ptr(), cu_seqlens.numel())] = bounds
+
+
+def _bounds(cu_seqlens: torch.Tensor) -> list:
+    b = _host_bounds.get((cu_seqlens.data_ptr(), cu_seqlens.numel()))
+    return b if b is not None else cu_seqlens.tolist()
+
+
 def varlen_forward(q, k, v, cu_seqlens, sm_scale: float):
     """attn_forward for documents packed along dim 0 (cu_seqlens as in flash-attn). Returns (out, lse2)."""
-    bounds = cu_seqlens.tolist()
+    bounds = _bounds(cu_seqlens)
     out, lse = attn_forward(q, k, v, sm_scale, segs=_segments(bounds))
     if bounds[-1] < q.shape[0]:  # padding after the last document
         out[bounds[-1] :] = 0
@@ -681,7 +703,7 @@ def varlen_forward(q, k, v, cu_seqlens, sm_scale: float):
 
 def varlen_backward(do, q, k, v, out, lse, cu_seqlens, sm_scale: float):
     """attn_backward for documents packed along dim 0. Returns (dq, dk, dv)."""
-    bounds = cu_seqlens.tolist()
+    bounds = _bounds(cu_seqlens)
     dq, dk, dv = attn_backward(do, q, k, v, out, lse, sm_scale, segs=_segments(bounds))
     if bounds[-1] < q.shape[0]:
         dq[bounds[-1] :] = 0
