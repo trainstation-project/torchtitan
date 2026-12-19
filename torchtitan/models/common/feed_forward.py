@@ -4,6 +4,7 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
+import os
 from dataclasses import dataclass, field
 
 import torch
@@ -33,6 +34,10 @@ def compute_ffn_hidden_dim(
     if ffn_dim_multiplier is not None:
         hidden_dim = int(ffn_dim_multiplier * hidden_dim)
     return multiple_of * ((hidden_dim + multiple_of - 1) // multiple_of)
+
+
+# TT_FAST_SWIGLU=1: Triton SwiGLU over the interleaved gate/up pairs (fast_swiglu.py).
+_FAST_SWIGLU = os.environ.get("TT_FAST_SWIGLU") == "1"
 
 
 class FeedForward(Module):
@@ -86,13 +91,21 @@ class FeedForward(Module):
             self.remat_region_name("w13"),
             recompute=self.remat_should_recompute("w13"),
         )(x)
-        gate_TF, up_TF = gate_up_TF.unflatten(-1, (-1, 2)).unbind(-1)
-        remat.recompute_needs_tensor(gate_TF, up_TF)
+        if _FAST_SWIGLU and type(self.activation_fn) is SwiGLU:
+            # One Triton kernel each way over the interleaved gate/up pairs.
+            from torchtitan.models.common.fast_swiglu import swiglu_interleaved
+
+            remat.recompute_needs_tensor(gate_up_TF)
+            act_TF = swiglu_interleaved(gate_up_TF)
+        else:
+            gate_TF, up_TF = gate_up_TF.unflatten(-1, (-1, 2)).unbind(-1)
+            remat.recompute_needs_tensor(gate_TF, up_TF)
+            act_TF = self.activation_fn(gate_TF, up_TF)
         out_TD = remat.region(
             self.w2,
             self.remat_region_name("w2"),
             recompute=self.remat_should_recompute("w2"),
-        )(self.activation_fn(gate_TF, up_TF))
+        )(act_TF)
         remat.recompute_needs_tensor(out_TD)
         return out_TD
 
