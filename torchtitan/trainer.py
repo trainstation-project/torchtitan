@@ -950,6 +950,22 @@ class Trainer(torch.distributed.checkpoint.stateful.Stateful, Configurable):
                         is_last
                     )
 
+            # Opt-in (TT_FSDP_RESHARD_LAST_MICROBATCH=1): parameters stay unsharded from one
+            # gradient-accumulation group to the next and reshard only after the last one, so
+            # the groups after the first need no all-gather. Gradients are still
+            # reduce-scattered in every group.
+            if (
+                os.environ.get("TT_FSDP_RESHARD_LAST_MICROBATCH") == "1"
+                and self.gradient_accumulation_steps > 1
+                and self.config.training.disable_cuda_graphs
+                and not parallel_dims.pp_enabled
+            ):
+                is_last_group = fwd_bwd_index == self.gradient_accumulation_steps - 1
+                for part in self.model_parts:
+                    part.set_reshard_after_backward(  # pyrefly: ignore[not-callable]
+                        is_last_group
+                    )
+
             if self.sdc_replayer is not None and fwd_bwd_index == 0:
                 # Only the step's first gradient-accumulation group is
                 # replay-checked; under PP one group is a complete pipeline

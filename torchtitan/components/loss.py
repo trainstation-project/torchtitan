@@ -591,6 +591,14 @@ class ChunkedLossWrapper(BaseLoss):
                 # gradient-accumulation group), so that re-enabling sync for the
                 # final chunk does not all-reduce lm_head across replicas on every
                 # micro-batch.
+                # The trainer may keep parameters unsharded until the last
+                # gradient-accumulation group (TT_FSDP_RESHARD_LAST_MICROBATCH); then
+                # lm_head (and a tied embedding) stays unsharded too instead of being
+                # all-gathered again in every group.
+                requires_reshard = all(
+                    getattr(group, "reshard_after_backward", True)
+                    for group in lm_head._get_fsdp_state()._fsdp_param_groups
+                )
                 requires_all_reduce = all(
                     group.all_reduce_grads
                     for group in lm_head._get_fsdp_state()._fsdp_param_groups
@@ -649,7 +657,7 @@ class ChunkedLossWrapper(BaseLoss):
                             grad_accumulator.add(h_chunk.grad)
                             h_chunk.grad = None
 
-            if fsdp_enabled:
+            if fsdp_enabled and requires_reshard:
                 lm_head.set_reshard_after_forward(True)
                 lm_head.set_reshard_after_backward(True)
                 lm_head.reshard()
