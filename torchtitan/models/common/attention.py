@@ -12,11 +12,11 @@
 #       the variable name xq/xk/xv disambiguates),
 #   K = query/key head dimension, V = value head dimension.
 
+import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, NamedTuple
 
-import os
 import spmd_types as spmd
 import torch
 import torch.nn.functional as F
@@ -109,11 +109,17 @@ _HIPKITTENS_ATTN = os.environ.get("TT_HIPKITTENS_ATTN", "0") == "1"
 # torch.library custom ops, opaque to torch.compile, so compile keeps fullgraph=True around them.
 @torch.library.custom_op("hipkittens::attn_fwd", mutates_args=())
 def _hipkittens_attn_fwd(
-    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, cu_seqlens: torch.Tensor, scale: float
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    cu_seqlens: torch.Tensor,
+    scale: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     from torchtitan.models.common import hipkittens_attn
 
-    return hipkittens_attn.varlen_forward(q.contiguous(), k.contiguous(), v.contiguous(), cu_seqlens, scale)
+    return hipkittens_attn.varlen_forward(
+        q.contiguous(), k.contiguous(), v.contiguous(), cu_seqlens, scale
+    )
 
 
 @_hipkittens_attn_fwd.register_fake
@@ -123,13 +129,26 @@ def _(q, k, v, cu_seqlens, scale):
 
 @torch.library.custom_op("hipkittens::attn_bwd", mutates_args=())
 def _hipkittens_attn_bwd(
-    do: torch.Tensor, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, out: torch.Tensor, lse: torch.Tensor,
-    cu_seqlens: torch.Tensor, scale: float,
+    do: torch.Tensor,
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    out: torch.Tensor,
+    lse: torch.Tensor,
+    cu_seqlens: torch.Tensor,
+    scale: float,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     from torchtitan.models.common import hipkittens_attn
 
     return hipkittens_attn.varlen_backward(
-        do.contiguous(), q.contiguous(), k.contiguous(), v.contiguous(), out, lse, cu_seqlens, scale
+        do.contiguous(),
+        q.contiguous(),
+        k.contiguous(),
+        v.contiguous(),
+        out,
+        lse,
+        cu_seqlens,
+        scale,
     )
 
 
@@ -151,7 +170,9 @@ def _hipkittens_attn_backward(ctx, d_out, d_lse):
     return dq, dk, dv, None, None
 
 
-_hipkittens_attn_fwd.register_autograd(_hipkittens_attn_backward, setup_context=_hipkittens_attn_setup)
+_hipkittens_attn_fwd.register_autograd(
+    _hipkittens_attn_backward, setup_context=_hipkittens_attn_setup
+)
 
 
 @spmd.no_typecheck(out_types=spmd.PartitionSpec(("dp", "cp"), "tp", None))
