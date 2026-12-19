@@ -966,12 +966,20 @@ class Trainer(torch.distributed.checkpoint.stateful.Stateful, Configurable):
                         is_last
                     )
 
-            # Opt-in (TT_FSDP_RESHARD_LAST_MICROBATCH=1): parameters stay unsharded from one
-            # gradient-accumulation group to the next and reshard only after the last one, so
-            # the groups after the first need no all-gather. Gradients are still
-            # reduce-scattered in every group.
+            # Parameters stay unsharded from one gradient-accumulation group to the next and
+            # reshard only after the last one, so the groups after the first need no all-gather;
+            # gradients are still reduce-scattered in every group. On by default where FSDP keeps
+            # parameters unsharded between forward and backward anyway (reshard_after_forward
+            # "never"), so it costs no memory; TT_FSDP_RESHARD_LAST_MICROBATCH=1/0 forces it.
+            reshard_last = os.environ.get(
+                "TT_FSDP_RESHARD_LAST_MICROBATCH",
+                "1"
+                if parallel_dims.fsdp_enabled
+                and self.config.parallelism.fsdp_reshard_after_forward == "never"
+                else "0",
+            )
             if (
-                os.environ.get("TT_FSDP_RESHARD_LAST_MICROBATCH") == "1"
+                reshard_last == "1"
                 and self.gradient_accumulation_steps > 1
                 and self.config.training.disable_cuda_graphs
                 and not parallel_dims.pp_enabled

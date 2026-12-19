@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 import torch
 import torch_remat as remat
+from torch.distributed.tensor import DTensor
 
 from torchtitan.models.common.activation import BinaryActivationFn, SwiGLU
 from torchtitan.models.common.linear import Linear
@@ -36,8 +37,9 @@ def compute_ffn_hidden_dim(
     return multiple_of * ((hidden_dim + multiple_of - 1) // multiple_of)
 
 
-# TT_FAST_SWIGLU=1: Triton SwiGLU over the interleaved gate/up pairs (fast_swiglu.py).
-_FAST_SWIGLU = os.environ.get("TT_FAST_SWIGLU") == "1"
+# Triton SwiGLU over the interleaved gate/up pairs (fast_swiglu.py) for GPU tensors; on by default,
+# TT_FAST_SWIGLU=0 turns it off.
+_FAST_SWIGLU = os.environ.get("TT_FAST_SWIGLU", "1") == "1"
 
 
 class FeedForward(Module):
@@ -91,7 +93,12 @@ class FeedForward(Module):
             self.remat_region_name("w13"),
             recompute=self.remat_should_recompute("w13"),
         )(x)
-        if _FAST_SWIGLU and type(self.activation_fn) is SwiGLU:
+        if (
+            _FAST_SWIGLU
+            and type(self.activation_fn) is SwiGLU
+            and gate_up_TF.is_cuda
+            and not isinstance(gate_up_TF, DTensor)
+        ):
             # One Triton kernel each way over the interleaved gate/up pairs.
             from torchtitan.models.common.fast_swiglu import swiglu_interleaved
 
