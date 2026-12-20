@@ -139,11 +139,21 @@ def test_reasoning_field_in_history():
         assert bytes(i for i, m in zip(*rows[0]) if m and i < 256) == expected
 
 
+def test_medium_effort_is_rendered_as_high():
+    """Qwen4 has no "medium"; such a row gives the same tokens as "high"."""
+    medium, high = (
+        tokenize_rows([_vllm_row("Hi", reasoning="think", effort=e)], _ByteTokenizer())
+        for e in ("medium", "high")
+    )
+    assert medium == high
+    assert medium[1] == {"kept (effort high)": 1}
+
+
 def test_unsupported_effort_is_skipped():
     rows, counts = tokenize_rows(
-        [_vllm_row("Hi", reasoning="think", effort="medium")], _ByteTokenizer()
+        [_vllm_row("Hi", reasoning="think", effort="minimal")], _ByteTokenizer()
     )
-    assert rows == [] and counts == {"skipped: unsupported effort medium": 1}
+    assert rows == [] and counts == {"skipped: unsupported effort minimal": 1}
 
 
 def test_json_string_tool_calls():

@@ -37,7 +37,8 @@ The train/eval split is by prompt (everything before the first assistant
 answer): all rollouts of a task, and all requests of one conversation, go to
 the same split.
 
-``reasoning_effort`` "none" (vLLM) is the template's "off". Without one, a row
+``reasoning_effort`` "none" (vLLM) is the template's "off", and "medium", which
+Qwen4 does not have, is rendered as "high". Without one, a row
 is "off" when no assistant turn has reasoning and "high" otherwise. A row whose
 effort and reasoning disagree is skipped:
 
@@ -45,7 +46,7 @@ effort and reasoning disagree is skipped:
   the model could never produce that reasoning;
 - a thinking effort with no reasoning in any assistant turn.
 
-Rows with an effort the template does not have (e.g. "medium"), rows whose text
+Rows with an effort the template does not have (e.g. "minimal"), rows whose text
 contains a control-token string and rows longer than ``--max-tokens`` are
 skipped as well.
 """
@@ -69,9 +70,16 @@ from torchtitan.components.chat_template import apply_qwen4_chat_template
 _ROLES = ("system", "user", "assistant", "tool")
 # Not listed: vLLM's "reasoning", which _load_message moves to "reasoning_content".
 _MESSAGE_FIELDS = ("role", "content", "reasoning_content", "tool_calls", "tool_call_id")
-# The efforts qwen4.jinja renders, plus vLLM's "none". There is no "medium": the
-# template raises on it, so Qwen4 cannot have generated such a trace.
-_EFFORTS = {"none": "off", "off": "off", "low": "low", "high": "high", "xhigh": "xhigh"}
+# Effort in the data -> effort qwen4.jinja renders. Qwen4 has no "medium" (the
+# template raises on it); data that has it is rendered as "high", the default.
+_EFFORTS = {
+    "none": "off",
+    "off": "off",
+    "low": "low",
+    "medium": "high",
+    "high": "high",
+    "xhigh": "xhigh",
+}
 
 
 def _to_conversation(row: dict[str, Any]) -> tuple[list[dict], list | None, str | None]:
