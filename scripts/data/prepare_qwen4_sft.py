@@ -67,6 +67,7 @@ import pyarrow.parquet as pq
 from torchtitan.components.chat_template import apply_qwen4_chat_template
 
 _ROLES = ("system", "user", "assistant", "tool")
+# Not listed: vLLM's "reasoning", which _load_message moves to "reasoning_content".
 _MESSAGE_FIELDS = ("role", "content", "reasoning_content", "tool_calls", "tool_call_id")
 # The efforts qwen4.jinja renders, plus vLLM's "none". There is no "medium": the
 # template raises on it, so Qwen4 cannot have generated such a trace.
