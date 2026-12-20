@@ -65,17 +65,12 @@ def causal_attention_pairs(positions_T: torch.Tensor) -> int:
 
 class _DocumentAttentionMetrics:
     """Logs ``mfu(%)`` and ``tflops`` counting causal attention within each
-    document piece, from every batch's ``positions``, plus tokens/day and the
-    ETA of ``training.steps``. torchtitan's own values count every
-    ``max_context_length`` row as one full (non-causal) sequence, which with
-    document masking overstates attention several times; they are kept as
-    ``mfu_full_attention(%)`` and ``tflops_full_attention``. The console line
-    still prints torchtitan's values."""
+    document piece (from every batch's ``positions``) in place of torchtitan's,
+    which count every ``max_context_length`` row as one full non-causal
+    sequence. The console line still prints torchtitan's values."""
 
     def _setup_document_attention_metrics(self: Any) -> None:
         self._attention_pairs = 0
-        # Unknown until the first log: train() loads the checkpoint after this.
-        self._last_logged_step: int | None = None
         per_pair = 0
         for layer in self.config.model_spec.model.layers:
             attention = layer.attention
@@ -96,17 +91,7 @@ class _DocumentAttentionMetrics:
         log = self.metrics_processor.log
 
         def log_with_document_metrics(*args: Any, **kwargs: Any) -> None:
-            # torchtitan's values, computed the way MetricsProcessor.log does.
-            seconds = time.perf_counter() - self.metrics_processor.time_last_log
-            tps = self.metrics_processor.ntokens_since_last_log / (
-                seconds * self.parallel_dims.non_data_parallel_size
-            )
-            full_flops = self.metrics_processor.num_flops_per_token * tps
             kwargs["extra_metrics"] = {
-                "mfu_full_attention(%)": 100
-                * full_flops
-                / self.metrics_processor.gpu_peak_flops,
-                "tflops_full_attention": full_flops / 1e12,
                 **(kwargs.get("extra_metrics") or {}),
                 **self._document_attention_metrics(),
             }
@@ -146,28 +131,15 @@ class _DocumentAttentionMetrics:
         if dist.is_initialized():
             dist.all_reduce(pairs)
             world_size = dist.get_world_size()
-        non_dp = self.parallel_dims.non_data_parallel_size
-        ntokens = mp.ntokens_since_last_log
-        matmul_flops = self._matmul_flops_per_token * ntokens / non_dp
-        attention_flops = (
-            self._attention_flops_per_pair * pairs.item() / world_size / non_dp
-        )
-        flops_per_device = matmul_flops + attention_flops
-        tokens_per_second = ntokens * (world_size // non_dp) / seconds
-        steps = (
-            1 if self._last_logged_step is None else self.step - self._last_logged_step
-        )
         self._attention_pairs = 0
-        self._last_logged_step = self.step
-        remaining = max(self.config.training.steps - self.step, 0)
+        non_dp = self.parallel_dims.non_data_parallel_size
+        matmul = self._matmul_flops_per_token * mp.ntokens_since_last_log / non_dp
+        attention = self._attention_flops_per_pair * pairs.item() / world_size / non_dp
         return {
             # Replace torchtitan's mfu(%) and tflops (extra metrics win).
-            "mfu(%)": 100 * flops_per_device / seconds / mp.gpu_peak_flops,
-            "tflops": flops_per_device / seconds / 1e12,
-            "attention_flops(%)": 100 * attention_flops / flops_per_device,
-            "tokens_per_day(B)": tokens_per_second * 86400 / 1e9,
-            "step_time(s)": seconds / steps,
-            "eta(h)": remaining * seconds / steps / 3600,
+            "mfu(%)": 100 * (matmul + attention) / seconds / mp.gpu_peak_flops,
+            "tflops": (matmul + attention) / seconds / 1e12,
+            "attention_flops(%)": 100 * attention / (matmul + attention),
         }
 
 
