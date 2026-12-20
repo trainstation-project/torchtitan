@@ -68,13 +68,6 @@ from torchtitan.tools import utils
 logger = logging.getLogger(__name__)
 
 
-# HipKittens attention builds document boundaries on the host (TT_HK_HOST_BOUNDS=0 turns it off).
-_HK_HOST_BOUNDS = (
-    os.environ.get("TT_HIPKITTENS_ATTN") == "1"
-    and os.environ.get("TT_HK_HOST_BOUNDS", "1") == "1"
-)
-
-
 class Trainer(torch.distributed.checkpoint.stateful.Stateful, Configurable):
     @dataclass(kw_only=True, slots=True)
     class Config(Configurable.Config):
@@ -926,16 +919,7 @@ class Trainer(torch.distributed.checkpoint.stateful.Stateful, Configurable):
         loss_is_finite = torch.ones((), dtype=torch.int32, device=self.device)
         for fwd_bwd_index, microbatches in enumerate(microbatch_groups):
             input_dict_mbs = []
-            host_positions = None
-            host_padding = None
             for input_dict in microbatches:
-                if _HK_HOST_BOUNDS and isinstance(
-                    input_dict.get("positions"), torch.Tensor
-                ):
-                    # The host copy, before the move below: HipKittens attention builds its
-                    # document boundaries from it without waiting for the GPU.
-                    host_positions = input_dict["positions"]
-                    host_padding = input_dict.get("padding_mask")
                 for key, value in input_dict.items():
                     if isinstance(value, torch.Tensor):
                         input_dict[key] = value.to(self.device, non_blocking=True)
@@ -989,15 +973,6 @@ class Trainer(torch.distributed.checkpoint.stateful.Stateful, Configurable):
                     part.set_reshard_after_backward(  # pyrefly: ignore[not-callable]
                         is_last_group
                     )
-
-            if (
-                host_positions is not None
-                and len(input_dict_mbs) == 1
-                and not parallel_dims.pp_enabled
-            ):
-                from torchtitan.models.common import hipkittens_attn
-
-                hipkittens_attn.set_pending_host_positions(host_positions, host_padding)
 
             if self.sdc_replayer is not None and fwd_bwd_index == 0:
                 # Only the step's first gradient-accumulation group is

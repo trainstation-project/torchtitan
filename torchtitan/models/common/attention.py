@@ -746,38 +746,6 @@ def create_varlen_metadata_for_document(
         packed_cu_seqlens = packed_cu_seqlens[:num_slots]
         max_seqlen = max_context_length
     else:
-        host_positions = None
-        if _HIPKITTENS_ATTN:
-            from torchtitan.models.common import hipkittens_attn
-
-            if hipkittens_attn.HOST_BOUNDS:
-                host_positions = hipkittens_attn.take_pending_host_positions(
-                    num_tokens, padding_mask is not None
-                )
-    if max_num_documents is None and host_positions is not None:
-        # Boundaries from the host copy of positions (TT_HK_HOST_BOUNDS): no GPU sync.
-        bounds = torch.nonzero(host_positions == 0, as_tuple=True)[0].tolist() + [
-            num_tokens
-        ]
-        packed_cu_seqlens = (
-            torch.tensor(bounds, dtype=torch.int32)
-            .pin_memory()
-            .to(device, non_blocking=True)
-        )
-        if hipkittens_attn._host_bounds_checks_left[0] > 0:
-            hipkittens_attn._host_bounds_checks_left[0] -= 1
-            reference = torch.cat(
-                [
-                    is_doc_start.nonzero(as_tuple=True)[0].to(torch.int32),
-                    torch.tensor([num_tokens], dtype=torch.int32, device=device),
-                ]
-            )
-            assert torch.equal(
-                reference, packed_cu_seqlens
-            ), "host cu_seqlens differ from device cu_seqlens"
-        hipkittens_attn.remember_bounds(packed_cu_seqlens, bounds)
-        max_seqlen = max((b - a for a, b in zip(bounds, bounds[1:])), default=0)
-    elif max_num_documents is None:
         doc_starts = is_doc_start.nonzero(as_tuple=True)[0].to(torch.int32)
         packed_cu_seqlens = torch.cat(
             [

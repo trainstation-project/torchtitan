@@ -13,8 +13,6 @@
 
 from __future__ import annotations
 
-import os
-
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 
@@ -237,23 +235,7 @@ class CostBalancedBatchSampler:
                 totals[replica] += c
             micro_batches.append(assigned)
         perm = np.random.default_rng(key).permutation(len(micro_batches))
-        ordered = [micro_batches[i] for i in perm]
-        if (
-            os.environ.get("TT_BALANCE_ROTATE_REPLICAS", "1") == "1"
-            and seg.num_replicas >= 4
-        ):
-            # Within a micro-batch the heaviest sample goes to replica 0, the next to
-            # replica 1, ...: without this, the same replicas (the same nodes) get the
-            # heaviest tier of every micro-batch and finish a step last. Rotating the
-            # assignment by a different amount per micro-batch spreads the tiers; every
-            # micro-batch keeps its samples (TT_BALANCE_ROTATE_REPLICAS=0 turns it off).
-            n = seg.num_replicas
-            stride = n // 4 + 1
-            ordered = [
-                mb[(p * stride) % n :] + mb[: (p * stride) % n]
-                for p, mb in enumerate(ordered)
-            ]
-        return ordered
+        return [micro_batches[i] for i in perm]
 
     def window_micro_batches(self, window_start: int) -> list[list[list[int]]]:
         """The micro-batches of the first segment's window starting at sample
