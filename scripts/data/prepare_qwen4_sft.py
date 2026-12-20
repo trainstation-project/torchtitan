@@ -21,7 +21,7 @@ Each JSONL line or parquet row is one of:
 - an OpenAI chat request/response pair, as saved from vLLM:
   ``{"request": {"messages": [...], "tools": [...], "reasoning_effort": ...},
   "response": {"choices": [{"message": {...}}]}}``. The response message is
-  the last assistant turn; vLLM's ``reasoning`` goes to ``reasoning_content``.
+  the last assistant turn.
 - ``{"messages": [...], "tools": [...], "reasoning_effort": ...}``, e.g.
   mini-swe-agent traces; ``tools``, ``tool_calls`` and tool-call
   ``arguments`` may be JSON strings. Only ``system``, ``user``, ``assistant``
@@ -31,6 +31,12 @@ Each JSONL line or parquet row is one of:
   ``--reasoning-effort`` are used for rows without their own.
 - ``{"instruction": ..., "output": ...}``, a single turn without reasoning.
 
+In any assistant message, vLLM's ``reasoning`` is read as ``reasoning_content``.
+
+The train/eval split is by prompt (everything before the first assistant
+answer): all rollouts of a task, and all requests of one conversation, go to
+the same split.
+
 ``reasoning_effort`` "none" (vLLM) is the template's "off". Without one, a row
 is "off" when no assistant turn has reasoning and "high" otherwise. A row whose
 effort and reasoning disagree is skipped:
@@ -39,8 +45,9 @@ effort and reasoning disagree is skipped:
   the model could never produce that reasoning;
 - a thinking effort with no reasoning in any assistant turn.
 
-Rows whose text contains a control-token string are skipped as well, and so
-are rows longer than ``--max-tokens``.
+Rows with an effort the template does not have (e.g. "medium"), rows whose text
+contains a control-token string and rows longer than ``--max-tokens`` are
+skipped as well.
 """
 
 import argparse
@@ -61,6 +68,8 @@ from torchtitan.components.chat_template import apply_qwen4_chat_template
 
 _ROLES = ("system", "user", "assistant", "tool")
 _MESSAGE_FIELDS = ("role", "content", "reasoning_content", "tool_calls", "tool_call_id")
+# The efforts qwen4.jinja renders, plus vLLM's "none". There is no "medium": the
+# template raises on it, so Qwen4 cannot have generated such a trace.
 _EFFORTS = {"none": "off", "off": "off", "low": "low", "high": "high", "xhigh": "xhigh"}
 
 
@@ -69,9 +78,6 @@ def _to_conversation(row: dict[str, Any]) -> tuple[list[dict], list | None, str 
         request = row["request"]
         reply = dict(row["response"]["choices"][0]["message"])
         reply["content"] = reply.get("content") or ""
-        reply["reasoning_content"] = reply.get("reasoning_content") or reply.get(
-            "reasoning"
-        )
         row = {**request, "messages": list(request["messages"]) + [reply]}
     if "messages" in row:
         return (
@@ -94,10 +100,13 @@ def _maybe_json(value: Any) -> Any:
 
 
 def _load_message(message: dict) -> dict:
-    """Keep the chat fields that are set, and decode ``tool_calls`` and their
-    ``arguments`` when they are JSON strings (the template reads ``arguments``
-    as a dict)."""
+    """Keep the chat fields that are set, move vLLM's ``reasoning`` to
+    ``reasoning_content``, and decode ``tool_calls`` and their ``arguments``
+    when they are JSON strings (the template reads ``arguments`` as a dict)."""
+    reasoning = message.get("reasoning_content") or message.get("reasoning")
     message = {k: message[k] for k in _MESSAGE_FIELDS if message.get(k) is not None}
+    if reasoning:
+        message["reasoning_content"] = reasoning
     if not message.get("tool_calls"):
         message.pop("tool_calls", None)
     else:
@@ -115,9 +124,7 @@ def _load_message(message: dict) -> dict:
 
 def _has_reasoning(messages: list[dict]) -> bool:
     return any(
-        m.get("role") == "assistant"
-        and (m.get("reasoning_content") or m.get("reasoning"))
-        for m in messages
+        m.get("role") == "assistant" and m.get("reasoning_content") for m in messages
     )
 
 
@@ -143,6 +150,9 @@ def tokenize_rows(
         effort = effort or reasoning_effort
         if effort is None:
             effort = "high" if _has_reasoning(messages) else "off"
+        if effort not in _EFFORTS:
+            counts[f"skipped: unsupported effort {effort}"] += 1
+            continue
         effort = _EFFORTS[effort]
         if effort == "off" and _has_reasoning(messages):
             counts["skipped: reasoning with effort off"] += 1
@@ -180,13 +190,27 @@ def write_splits(
     seed: int = 0,
 ) -> dict[str, int]:
     """Shuffle ``rows`` and write ``<out_dir>/{train,eval}/NNNNN.parquet``;
-    returns the number of rows per split."""
-    rows = list(rows)
-    random.Random(seed).shuffle(rows)
+    returns the number of rows per split.
+
+    Rows with the same prompt stay in one split, so eval has no task that was
+    trained on. Whole prompts go to eval until it has ``eval_fraction`` of the
+    rows."""
+    by_prompt = collections.defaultdict(list)
+    for row in rows:
+        input_ids, loss_mask = row
+        by_prompt[hash(tuple(input_ids[: loss_mask.index(1)]))].append(row)
+    groups = list(by_prompt.values())
+    rng = random.Random(seed)
+    rng.shuffle(groups)
     num_eval = round(len(rows) * eval_fraction)
     if eval_fraction > 0:
         num_eval = max(num_eval, 1)
-    splits = {"eval": rows[:num_eval], "train": rows[num_eval:]}
+    splits = {"eval": [], "train": []}
+    for group in groups:
+        split = "eval" if len(splits["eval"]) < num_eval else "train"
+        splits[split].extend(group)
+    for split_rows in splits.values():
+        rng.shuffle(split_rows)
     for split, split_rows in splits.items():
         split_dir = Path(out_dir) / split
         split_dir.mkdir(parents=True, exist_ok=True)

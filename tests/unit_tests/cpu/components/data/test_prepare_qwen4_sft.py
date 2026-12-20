@@ -108,6 +108,44 @@ def test_write_splits(tmp_path):
     assert sorted((r["input_ids"], r["loss_mask"]) for r in written) == sorted(rows)
 
 
+def test_write_splits_keeps_a_prompt_in_one_split(tmp_path):
+    """4 rollouts for each of 50 prompts: no prompt is in both train and eval."""
+    rows = [([p, p, 100 + i], [0, 0, 1]) for p in range(50) for i in range(4)]
+    sizes = write_splits(rows, tmp_path, eval_fraction=0.1)
+    assert sizes == {"eval": 20, "train": 180}
+    prompts = {
+        split: {
+            r["input_ids"][0]
+            for r in pq.read_table(tmp_path / split / "00000.parquet").to_pylist()
+        }
+        for split in sizes
+    }
+    assert not prompts["train"] & prompts["eval"]
+
+
+def test_reasoning_field_in_history():
+    """vLLM's ``reasoning`` is kept in every assistant message, not only in the
+    response."""
+    first = {"role": "assistant", "content": "a", "reasoning": "first thought"}
+    messages = [{"role": "user", "content": "q"}, first]
+    vllm = _vllm_row("b", reasoning="second thought", effort="high")
+    vllm["request"]["messages"] = messages + [{"role": "user", "content": "r"}]
+    for row, expected in (
+        ({"messages": messages}, b"first thoughta"),
+        (vllm, b"first thoughtasecond thoughtb"),
+    ):
+        rows, counts = tokenize_rows([row], _ByteTokenizer())
+        assert counts == {"kept (effort high)": 1}
+        assert bytes(i for i, m in zip(*rows[0]) if m and i < 256) == expected
+
+
+def test_unsupported_effort_is_skipped():
+    rows, counts = tokenize_rows(
+        [_vllm_row("Hi", reasoning="think", effort="medium")], _ByteTokenizer()
+    )
+    assert rows == [] and counts == {"skipped: unsupported effort medium": 1}
+
+
 def test_json_string_tool_calls():
     """mini-swe-agent parquet rows store tools, tool_calls and arguments as
     JSON strings and unset fields as None."""
