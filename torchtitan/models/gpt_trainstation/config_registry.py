@@ -438,11 +438,12 @@ def gpt_trainstation_4b_midtrain_32k_resume(
 ) -> GptTrainstationTrainer.Config:
     """``gpt_trainstation_4b_midtrain_32k`` continuing the pretraining run: loads the model and AdamW state (pass
     ``--checkpoint.exclude_from_loading dataloader,lr_scheduler,train_state`` on the first launch), skips warmup
-    and decays the LR linearly from the pretraining schedule's value at the checkpoint (2.86e-4 at the 1T-token
-    step 136,000) to half of it, over 17,030 steps at the pretraining batch size (224 x 32K = 7,340,032 tokens;
-    125B tokens in all)."""
+    and decays the LR linearly from the pretraining run's LR at the checkpoint to half of it, over 17,030 steps at
+    the pretraining batch size (224 x 32K = 7,340,032 tokens; 125B tokens in all). The LR is the 2T-token
+    checkpoint's (trainstation-project/3p5b-6t-pretrain-2.0T, step 272,000 of peak 3e-4, 10,000 warmup steps,
+    cosine to 3e-5 over 860,000 steps); from the 1T-token one (step 136,000) pass ``--lr 2.86e-4``."""
     config = gpt_trainstation_4b_midtrain_32k(seq_len=seq_len)
-    config.lr = 2.86e-4  # every param group's lr (GptTrainstationTrainer)
+    config.lr = 2.41e-4  # every param group's lr (GptTrainstationTrainer)
     config.lr_scheduler.warmup_steps = 0
     config.lr_scheduler.decay_ratio = 1.0
     config.lr_scheduler.decay_type = "linear"

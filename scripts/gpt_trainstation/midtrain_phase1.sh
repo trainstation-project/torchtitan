@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Phase 1 midtraining (32K context) of the 1T-token 3.5B checkpoint on a dolmino/longmino blend,
+# Phase 1 midtraining (32K context) of the 2T-token 3.5B checkpoint on a dolmino/longmino blend,
 # with document masking, cost-balanced micro-batches and HipKittens attention on MI355X.
 #
 # Usage (from anywhere):
-#   CKPT=<download>/checkpoint/step-136000 \
+#   CKPT=<download of trainstation-project/3p5b-6t-pretrain-2.0T>/checkpoint/step-272000 \
 #   HIPKITTENS_LIB=<Primus-Turbo build>/primus_turbo/pytorch/_C.cpython-312-x86_64-linux-gnu.so \
 #     scripts/gpt_trainstation/midtrain_phase1.sh [extra trainer args]
 #
