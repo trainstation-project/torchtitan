@@ -420,6 +420,7 @@ def gpt_trainstation_4b_midtrain_32k(
     ``--dataloader.data_paths`` / ``--dataloader.data_weights``."""
     config = gpt_trainstation_4b_128k(seq_len=seq_len)
     context_len = config.training.max_context_length
+    assert isinstance(config.dataloader, MegatronDataLoader.Config)
     config.dataloader.sequence_length = context_len
     config.training.num_tokens_per_microbatch_per_dp_rank = 4 * context_len
     config.training.num_tokens_per_train_step = 128 * context_len

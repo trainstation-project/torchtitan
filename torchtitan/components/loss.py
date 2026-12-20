@@ -580,6 +580,7 @@ class ChunkedLossWrapper(BaseLoss):
             metrics: dict[str, torch.Tensor] = {}
 
             fsdp_enabled = isinstance(lm_head, FSDPModule)
+            requires_reshard = requires_all_reduce = True
             # Disable FSDP reshard on lm_head to keep its weight unsharded across
             # all outputs and chunks, avoiding repeated all-gathers. Coalesce
             # gradient synchronization into one reduce-scatter at the final chunk
