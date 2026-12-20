@@ -305,6 +305,34 @@ def _rows(t, a: int, n: int):
     return t[a : a + n].unsqueeze(1)
 
 
+def _doc_in(t, a: int, b: int, n: int, in_place: bool):
+    """Document [a, b) of a packed tensor as an [n, 1, H, D] kernel input: in place, or a zero-padded copy."""
+    return _rows(t, a, n) if in_place else _hk_in(t[a:b], n)
+
+
+def _doc_out(t, a: int, b: int, n: int, in_place: bool):
+    """The [n, 1, H, D] kernel output for rows [a, b) of t: the rows themselves, or a buffer to copy back."""
+    if in_place or n == b - a:
+        return _rows(t, a, n)
+    return t.new_empty((n, 1) + tuple(t.shape[1:]))
+
+
+def _dkdv_workspace(ops, gk, S: int, B: int, Hq: int):
+    """(n_split, wsk, wsv): the dK/dV head split for B documents of S tokens and the workspaces of its partial
+    sums over the GQA group (gk itself when unsplit). A split the launcher has no case for runs as 1, and a
+    workspace of 4 GiB or more would overflow the kernels' 32-bit buffer descriptors."""
+    Hk, D = gk.shape[2], gk.shape[3]
+    n_split = int(ops.hk_attn_dkdv_head_split(D, S, S, B, Hq, Hk, -1))
+    if n_split not in (1, 2, 4, 5, 8):
+        n_split = 1
+    while n_split > 1 and n_split * gk.numel() * gk.element_size() >= 2**32:
+        n_split //= 2
+    if n_split == 1:
+        return 1, gk, gk
+    wsk = gk.new_empty((n_split * gk.shape[0],) + tuple(gk.shape[1:]))
+    return n_split, wsk, torch.empty_like(wsk)
+
+
 def _hk_forward(ops, q, k, v, sm_scale: float, out, lse, a: int, b: int):
     """Document [a, b) of the packed q/k/v through hk_attn_fwd; its rows of out [T, Hq, D] and lse [T, Hq] (this
     module's log2 form) are filled.
@@ -316,23 +344,12 @@ def _hk_forward(ops, q, k, v, sm_scale: float, out, lse, a: int, b: int):
     S, (T, Hq, D) = b - a, q.shape
     blk = _hk["blocks"][D]
     sq, skv = _up(S, blk["FWD_Q"]), _up(S, blk["FWD_KV"])
-    if a + max(sq, skv) <= T:
-        qi, ki, vi, o = (
-            _rows(q, a, sq),
-            _rows(k, a, skv),
-            _rows(v, a, skv),
-            _rows(out, a, sq),
-        )
-    else:
-        qi, ki, vi = _hk_in(q[a:b], sq), _hk_in(k[a:b], skv), _hk_in(v[a:b], skv)
-        o = (
-            _rows(out, a, sq)
-            if sq == S
-            else torch.empty((sq, 1, Hq, D), device=q.device, dtype=q.dtype)
-        )
+    in_place = a + max(sq, skv) <= T
+    ins = [_doc_in(t, a, b, n, in_place) for t, n in ((q, sq), (k, skv), (v, skv))]
+    o = _doc_out(out, a, b, sq, in_place)
     l = torch.empty((1, Hq, 1, sq), device=q.device, dtype=torch.float32)
     op = ops.hk_attn_fwd_d64 if D == 64 else ops.hk_attn_fwd_d128
-    op(qi, ki, vi, o, l, S, S, 1, Hq, k.shape[1], -1, float(sm_scale))
+    op(*ins, o, l, S, S, 1, Hq, k.shape[1], -1, float(sm_scale))
     if o.data_ptr() != out[a:].data_ptr():
         out[a:b].copy_(o[:S, 0])
     l = l[0, :, 0, :S].t()
@@ -349,80 +366,25 @@ def _hk_backward(
     carry other documents' output gradients, so they get lse = +inf: their attention weights are exactly 0 and
     they add exactly 0 to dK and dV. Gradient rows written past b are overwritten by their own documents later."""
     S, (T, Hq, D) = b - a, q.shape
-    Hk = k.shape[1]
     blk = _hk["blocks"][D]
     sq = _up(S, math.lcm(blk["FWD_Q"], blk["DQ_Q"], blk["DKDV_Q"], blk["PREP_Q"]))
     skv = _up(S, math.lcm(blk["FWD_KV"], blk["DQ_KV"], blk["DKDV_KV"]))
     in_place = a + max(sq, skv) <= T
     l = torch.empty((1, Hq, 1, sq), device=q.device, dtype=torch.float32)
     l[0, :, 0, :S] = (lse[a:b] * (1.0 / LOG2E)).t()
-    l[0, :, 0, S:] = (
-        float("inf") if in_place else 0.0
-    )  # zero-padded copies have zero output gradients instead
-    if in_place:
-        ins = (
-            _rows(q, a, sq),
-            _rows(k, a, skv),
-            _rows(v, a, skv),
-            _rows(out, a, sq),
-            _rows(do, a, sq),
-        )
-        gq, gk, gv = _rows(dq, a, sq), _rows(dk, a, skv), _rows(dv, a, skv)
-    else:
-        ins = (
-            _hk_in(q[a:b], sq),
-            _hk_in(k[a:b], skv),
-            _hk_in(v[a:b], skv),
-            _hk_in(out[a:b], sq),
-            _hk_in(do[a:b], sq),
-        )
-        gq = (
-            _rows(dq, a, sq)
-            if sq == S
-            else torch.empty((sq, 1, Hq, D), device=q.device, dtype=q.dtype)
-        )
-        gk = (
-            _rows(dk, a, skv)
-            if skv == S
-            else torch.empty((skv, 1, Hk, D), device=q.device, dtype=k.dtype)
-        )
-        gv = (
-            _rows(dv, a, skv)
-            if skv == S
-            else torch.empty((skv, 1, Hk, D), device=q.device, dtype=k.dtype)
-        )
-    delta = torch.empty((1, Hq, 1, sq), device=q.device, dtype=torch.float32)
-    lneg = torch.empty((1, Hq, 1, sq), device=q.device, dtype=torch.float32)
-    n_split = int(ops.hk_attn_dkdv_head_split(D, S, S, 1, Hq, Hk, -1))
-    if n_split not in (1, 2, 4, 5, 8):
-        n_split = 1
-    while n_split > 1 and n_split * skv * Hk * D * 2 >= 2**32:
-        n_split //= 2
-    if n_split > 1:  # workspace for the kernel's partial sums over the GQA group
-        wsk = torch.empty((n_split * skv, 1, Hk, D), device=q.device, dtype=k.dtype)
-        wsv = torch.empty_like(wsk)
-    else:
-        wsk = wsv = gk
-    op = ops.hk_attn_bwd_d64 if D == 64 else ops.hk_attn_bwd_d128
-    op(
-        *ins,
-        gq,
-        gk,
-        gv,
-        l,
-        delta,
-        lneg,
-        wsk,
-        wsv,
-        S,
-        S,
-        1,
-        Hq,
-        Hk,
-        -1,
-        float(sm_scale),
-        n_split,
+    l[0, :, 0, S:] = float("inf") if in_place else 0.0  # zero-padded copies: zero dO
+    ins = [
+        _doc_in(t, a, b, n, in_place)
+        for t, n in ((q, sq), (k, skv), (v, skv), (out, sq), (do, sq))
+    ]
+    gq, gk, gv = (
+        _doc_out(t, a, b, n, in_place) for t, n in ((dq, sq), (dk, skv), (dv, skv))
     )
+    n_split, wsk, wsv = _dkdv_workspace(ops, gk, S, 1, Hq)
+    delta, lneg = torch.empty_like(l), torch.empty_like(l)
+    op = ops.hk_attn_bwd_d64 if D == 64 else ops.hk_attn_bwd_d128
+    sc, Hk = float(sm_scale), k.shape[1]
+    op(*ins, gq, gk, gv, l, delta, lneg, wsk, wsv, S, S, 1, Hq, Hk, -1, sc, n_split)
     for g, t in ((gq, dq), (gk, dk), (gv, dv)):
         if g.data_ptr() != t[a:].data_ptr():
             t[a:b].copy_(g[:S, 0])
@@ -445,9 +407,9 @@ _buckets_cache: dict = (
 
 def _buckets(segs, D: int, device):
     """The batching plan of a row's short documents. A document of n tokens goes to the bucket L = n rounded up
-    to the launch alignment, so it carries fewer than that many padding tokens (power-of-two buckets padded up
-    to 2x, with causal attention work growing as the square); every bucket's [L, B] batch is a slice of one flat buffer of N
-    rows (bucket by bucket, position-major within one). Returns (buckets, gather, pad, real_flat, real_src):
+    to the launch alignment (less padding than power-of-two buckets, whose causal work grows as the square);
+    every bucket's [L, B] batch is a slice of one flat buffer of N rows (bucket by bucket, position-major within
+    one). Returns (buckets, gather, pad, real_flat, real_src):
     buckets [(L, B, offset)]; gather [N], the packed row each flat row is read from (a padding row reads its
     document's first row, so it holds finite values); pad, the flat padding rows; real_flat / real_src, the flat
     and packed rows of every real token, in the same order."""
@@ -469,8 +431,7 @@ def _buckets(segs, D: int, device):
             n = b - a
             g[:n, j] = np.arange(a, b)
             g[n:, j] = a
-            pos = np.arange(n, dtype=np.int64) * B + j + off
-            real_flat.append(pos)
+            real_flat.append(np.arange(n, dtype=np.int64) * B + j + off)
             real_src.append(np.arange(a, b, dtype=np.int64))
             pad.append(np.arange(n, L, dtype=np.int64) * B + j + off)
         gather.append(g.reshape(-1))
@@ -501,7 +462,7 @@ def _hk_forward_buckets(ops, q, k, v, sm_scale: float, out, lse, plan):
     never reaches the padding after a document, so its real rows are what a launch of its own computes; a query row
     of zeros keeps the padded rows' scores finite."""
     buckets, _, _, real_flat, real_src = plan
-    Hq, D = q.shape[1], q.shape[2]
+    (Hq, D), Hk = q.shape[1:], k.shape[1]
     qf, kf, vf = (
         _gather(q, plan, True),
         _gather(k, plan, False),
@@ -512,20 +473,8 @@ def _hk_forward_buckets(ops, q, k, v, sm_scale: float, out, lse, plan):
     op = ops.hk_attn_fwd_d64 if D == 64 else ops.hk_attn_fwd_d128
     for L, B, off in buckets:
         l = torch.empty((B, Hq, 1, L), device=q.device, dtype=torch.float32)
-        op(
-            _bucket(qf, L, B, off),
-            _bucket(kf, L, B, off),
-            _bucket(vf, L, B, off),
-            _bucket(of, L, B, off),
-            l,
-            L,
-            L,
-            B,
-            Hq,
-            k.shape[1],
-            -1,
-            float(sm_scale),
-        )
+        ins = [_bucket(t, L, B, off) for t in (qf, kf, vf, of)]
+        op(*ins, l, L, L, B, Hq, Hk, -1, float(sm_scale))
         lf[off : off + L * B] = l[:, :, 0, :].permute(2, 0, 1).reshape(L * B, Hq)
     out.index_copy_(0, real_src, of.index_select(0, real_flat))
     lb = lf.index_select(0, real_flat)
@@ -537,8 +486,7 @@ def _hk_backward_buckets(ops, do, q, k, v, out, lse, sm_scale: float, dq, dk, dv
     """Gradients of _hk_forward_buckets. Padded rows carry zero queries, a zero output gradient and lse = 0, so
     their scores are 0 and they add nothing to dK/dV."""
     buckets, _, pad, real_flat, real_src = plan
-    Hq, D = q.shape[1], q.shape[2]
-    Hk = k.shape[1]
+    (Hq, D), Hk = q.shape[1:], k.shape[1]
     qf, kf, vf = (
         _gather(q, plan, True),
         _gather(k, plan, False),
@@ -548,54 +496,15 @@ def _hk_backward_buckets(ops, do, q, k, v, out, lse, sm_scale: float, dq, dk, dv
     lf = lse.index_select(0, plan[1]) * (1.0 / LOG2E)
     lf.index_fill_(0, pad, 0)
     gqf, gkf, gvf = torch.empty_like(qf), torch.empty_like(kf), torch.empty_like(vf)
-    op = ops.hk_attn_bwd_d64 if D == 64 else ops.hk_attn_bwd_d128
+    op, sc = ops.hk_attn_bwd_d64 if D == 64 else ops.hk_attn_bwd_d128, float(sm_scale)
     for L, B, off in buckets:
-        l = (
-            lf[off : off + L * B]
-            .view(L, B, Hq)
-            .permute(1, 2, 0)
-            .unsqueeze(2)
-            .contiguous()
-        )
-        delta = torch.empty((B, Hq, 1, L), device=q.device, dtype=torch.float32)
-        lneg = torch.empty_like(delta)
-        n_split = int(ops.hk_attn_dkdv_head_split(D, L, L, B, Hq, Hk, -1))
-        if n_split not in (1, 2, 4, 5, 8):
-            n_split = 1
-        while n_split > 1 and n_split * L * B * Hk * D * 2 >= 2**32:
-            n_split //= 2
-        gk = _bucket(gkf, L, B, off)
-        if n_split > 1:
-            wsk = torch.empty((n_split * L, B, Hk, D), device=q.device, dtype=k.dtype)
-            wsv = torch.empty_like(wsk)
-        else:
-            wsk = wsv = gk
-        op(
-            _bucket(qf, L, B, off),
-            _bucket(kf, L, B, off),
-            _bucket(vf, L, B, off),
-            _bucket(of, L, B, off),
-            _bucket(dof, L, B, off),
-            _bucket(gqf, L, B, off),
-            gk,
-            _bucket(gvf, L, B, off),
-            l,
-            delta,
-            lneg,
-            wsk,
-            wsv,
-            L,
-            L,
-            B,
-            Hq,
-            Hk,
-            -1,
-            float(sm_scale),
-            n_split,
-        )
-    dq.index_copy_(0, real_src, gqf.index_select(0, real_flat))
-    dk.index_copy_(0, real_src, gkf.index_select(0, real_flat))
-    dv.index_copy_(0, real_src, gvf.index_select(0, real_flat))
+        l = lf[off : off + L * B].view(L, B, 1, Hq).permute(1, 3, 2, 0).contiguous()
+        delta, lneg = torch.empty_like(l), torch.empty_like(l)
+        ins = [_bucket(t, L, B, off) for t in (qf, kf, vf, of, dof, gqf, gkf, gvf)]
+        n_split, wsk, wsv = _dkdv_workspace(ops, ins[6], L, B, Hq)
+        op(*ins, l, delta, lneg, wsk, wsv, L, L, B, Hq, Hk, -1, sc, n_split)
+    for g, t in ((gqf, dq), (gkf, dk), (gvf, dv)):
+        t.index_copy_(0, real_src, g.index_select(0, real_flat))
 
 
 def _split(segs):
@@ -620,12 +529,8 @@ def attn_forward(q, k, v, sm_scale: float, bounds=None, *, segs=None):
     out = torch.empty_like(q)
     lse = torch.empty(S, Hq, device=q.device, dtype=torch.float32)
     own, short = _split(segs)
-    for (
-        a,
-        b,
-    ) in (
-        own
-    ):  # in order: each launch may write rows that later documents own and overwrite
+    # In order: each launch may write rows that later documents own and overwrite.
+    for a, b in own:
         _hk_forward(ops, q, k, v, sm_scale, out, lse, a, b)
     if short:
         _hk_forward_buckets(
@@ -659,20 +564,8 @@ def attn_backward(do, q, k, v, out, lse, sm_scale: float, bounds=None, *, segs=N
     for a, b in own:  # in order, as in attn_forward
         _hk_backward(ops, do, q, k, v, out, lse, sm_scale, dq, dk, dv, a, b)
     if short:
-        _hk_backward_buckets(
-            ops,
-            do,
-            q,
-            k,
-            v,
-            out,
-            lse,
-            sm_scale,
-            dq,
-            dk,
-            dv,
-            _buckets(short, D, q.device),
-        )
+        plan = _buckets(short, D, q.device)
+        _hk_backward_buckets(ops, do, q, k, v, out, lse, sm_scale, dq, dk, dv, plan)
     return dq, dk, dv
 
 
