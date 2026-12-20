@@ -1,9 +1,3 @@
-# Copyright (c) Meta Platforms, Inc. and affiliates.
-# All rights reserved.
-#
-# This source code is licensed under the BSD-style license found in the
-# LICENSE file in the root directory of this source tree.
-
 # Copyright (c) 2026, trainstation team
 
 """SwiGLU for FeedForward's interleaved w13 output ([..., 2F] with gate and up alternating), as a torch.library custom
