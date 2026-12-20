@@ -14,6 +14,7 @@ from torchtitan.components.data import (
     GrainDataLoader,
     MegatronDataLoader,
 )
+from torchtitan.components.data.pretokenized import BalancedPackedSFTDataLoader
 from torchtitan.components.loss import ChunkedLossWrapper, CrossEntropyLoss
 from torchtitan.components.optimizer import (
     LRSchedulersContainer,
@@ -373,6 +374,41 @@ def gpt_trainstation_4b_128k(
         interval=500,
         last_save_model_only=True,
     )
+    return config
+
+
+def gpt_trainstation_4b_sft(
+    seq_len: int | None = 131072,
+) -> GptTrainstationTrainer.Config:
+    """SFT of a ``gpt_trainstation_4b`` checkpoint on chat data, with the 128K
+    setup of ``gpt_trainstation_4b_128k`` (``TT_HIPKITTENS_ATTN=1``, compile,
+    ``--checkpoint.initial_load_path``).
+
+    ``--dataloader.dataset_path`` is the output folder of
+    ``scripts/data/prepare_qwen4_sft.py``: ``train/*.parquet`` rows of
+    ``input_ids`` and ``loss_mask``, one conversation each, in Qwen4's chat
+    format on the kimi-k3-d1 tokenizer. The loss is on the tokens with
+    ``loss_mask`` 1 (what the assistant generates). Conversations are packed
+    into one 128K row per GPU and step, with attention and positions inside
+    each conversation (``BalancedPackedSFTDataLoader``).
+
+    AdamW at 1e-5 with cosine decay to 1e-6. The loader repeats the data: set
+    ``--training.steps`` to the passes wanted (one pass is the data's tokens /
+    (GPUs * 131072) steps). Nothing is saved by default; pass
+    ``--checkpoint.no-load-only``.
+    """
+    config = gpt_trainstation_4b_128k(seq_len)
+    config.lr = 1e-5
+    config.optimizer = adamw_optimizer(lr=config.lr, eps=1e-10)
+    config.lr_scheduler = LRSchedulersContainer.Config(
+        warmup_steps=30, decay_ratio=0.9, decay_type="cosine", min_lr_factor=0.1
+    )
+    config.dataloader = BalancedPackedSFTDataLoader.Config(
+        dataset_path="SET_--dataloader.dataset_path"
+    )
+    # One micro-batch per GPU and step.
+    config.training.num_tokens_per_train_step = -1
+    config.training.steps = 1000
     return config
 
 
