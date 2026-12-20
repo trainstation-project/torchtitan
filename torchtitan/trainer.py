@@ -958,7 +958,7 @@ class Trainer(torch.distributed.checkpoint.stateful.Stateful, Configurable):
             reshard_last = os.environ.get(
                 "TT_FSDP_RESHARD_LAST_MICROBATCH",
                 "1"
-                if parallel_dims.fsdp_enabled
+                if getattr(parallel_dims, "fsdp_enabled", False)
                 and self.config.parallelism.fsdp_reshard_after_forward == "never"
                 else "0",
             )
