@@ -415,15 +415,9 @@ def gpt_trainstation_4b_sft(
 def gpt_trainstation_4b_midtrain_32k(
     seq_len: int | None = 32768,
 ) -> GptTrainstationTrainer.Config:
-    """Phase 1 midtraining of the 1T-token 4b checkpoint at 32K context.
-
-    ``gpt_trainstation_4b_128k``'s setup (model-only load of the DCP
-    checkpoint, fresh AdamW, torch.compile, attention outputs saved, FSDP
-    unsharded between forward and backward) with 32K samples, four per GPU
-    and micro-batch (128K tokens), 128 per step (4M tokens). Pass the data
-    mix with ``--dataloader.data_paths`` / ``--dataloader.data_weights``
-    (dolmino 80%, longmino documents up to ~64K 20%).
-    """
+    """Phase 1 midtraining of the 4b checkpoint at 32K context: ``gpt_trainstation_4b_128k``'s setup with 32K
+    samples, four per GPU and micro-batch, 128 per step (4M tokens). Pass the data mix with
+    ``--dataloader.data_paths`` / ``--dataloader.data_weights``."""
     config = gpt_trainstation_4b_128k(seq_len=seq_len)
     context_len = config.training.max_context_length
     config.dataloader.sequence_length = context_len
@@ -441,20 +435,13 @@ def gpt_trainstation_4b_midtrain_32k(
 def gpt_trainstation_4b_midtrain_32k_resume(
     seq_len: int | None = 32768,
 ) -> GptTrainstationTrainer.Config:
-    """``gpt_trainstation_4b_midtrain_32k`` continuing the pretraining run instead of restarting it.
-
-    The 1T-token checkpoint (step 136,000 of the ``gpt_trainstation_4b`` run) was saved mid-schedule: AdamW
-    at 2.86e-4 (peak 3e-4, 10,000 warmup steps, cosine to 3e-5 over 860,000 steps), 7,340,032 tokens per
-    step. This config loads the model and the AdamW state (pass ``--checkpoint.exclude_from_loading
-    dataloader,lr_scheduler,train_state`` on the first launch only: those belong to the pretraining run),
-    skips warmup, and decays the LR linearly from 2.86e-4 to half of it (1.43e-4) over Phase 1, leaving
-    Phase 2 (32K-128K) to continue the decay, at the pretraining batch size: 224 x 32K = 7,340,032 tokens per
-    step, 17,030 steps = 125B tokens.
-    """
+    """``gpt_trainstation_4b_midtrain_32k`` continuing the pretraining run: loads the model and AdamW state (pass
+    ``--checkpoint.exclude_from_loading dataloader,lr_scheduler,train_state`` on the first launch), skips warmup
+    and decays the LR linearly from the pretraining schedule's value at the checkpoint (2.86e-4 at the 1T-token
+    step 136,000) to half of it, over 17,030 steps at the pretraining batch size (224 x 32K = 7,340,032 tokens;
+    125B tokens in all)."""
     config = gpt_trainstation_4b_midtrain_32k(seq_len=seq_len)
-    config.lr = (
-        2.86e-4  # GptTrainstationTrainer sets every param group's lr from this field
-    )
+    config.lr = 2.86e-4  # every param group's lr (GptTrainstationTrainer)
     config.lr_scheduler.warmup_steps = 0
     config.lr_scheduler.decay_ratio = 1.0
     config.lr_scheduler.decay_type = "linear"

@@ -585,24 +585,14 @@ class ChunkedLossWrapper(BaseLoss):
             # gradient synchronization into one reduce-scatter at the final chunk
             # by disabling it for chunks 0..N-2.
             if fsdp_enabled:
-                # set_requires_gradient_sync switches the HSDP replicate all-reduce
-                # together with the reduce-scatter. Keep the caller's all-reduce
-                # setting (the trainer turns it off for all but the last
-                # gradient-accumulation group), so that re-enabling sync for the
-                # final chunk does not all-reduce lm_head across replicas on every
-                # micro-batch.
-                # The trainer may keep parameters unsharded until the last
-                # gradient-accumulation group (TT_FSDP_RESHARD_LAST_MICROBATCH); then
-                # lm_head (and a tied embedding) stays unsharded too instead of being
-                # all-gathered again in every group.
+                # Keep the trainer's gradient-accumulation settings: no HSDP replicate
+                # all-reduce (which set_requires_gradient_sync turns back on) and no
+                # reshard before the last group when it turned those off.
+                groups = lm_head._get_fsdp_state()._fsdp_param_groups
                 requires_reshard = all(
-                    getattr(group, "reshard_after_backward", True)
-                    for group in lm_head._get_fsdp_state()._fsdp_param_groups
+                    getattr(g, "reshard_after_backward", True) for g in groups
                 )
-                requires_all_reduce = all(
-                    group.all_reduce_grads
-                    for group in lm_head._get_fsdp_state()._fsdp_param_groups
-                )
+                requires_all_reduce = all(g.all_reduce_grads for g in groups)
                 lm_head.set_reshard_after_forward(False)
                 lm_head.set_reshard_after_backward(False)
                 lm_head.set_requires_gradient_sync(False, recurse=False)

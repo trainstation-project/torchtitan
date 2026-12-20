@@ -4,10 +4,12 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
+# Copyright (c) 2026, trainstation team
+
 """SwiGLU for FeedForward's interleaved w13 output ([..., 2F] with gate and up alternating), as a torch.library custom
 op with Triton forward and backward kernels that read and write contiguous blocks (math in fp32, bf16 in and out, as
 the compiled reference). out = silu(gate) * up; d_gate = d_out * up * s * (1 + gate * (1 - s)), d_up = d_out * silu(gate),
-s = sigmoid(gate)."""
+s = sigmoid(gate). Offsets are 64-bit: with 4 x 32K tokens per micro-batch the pair offsets pass 2**31."""
 import torch
 import triton
 import triton.language as tl
@@ -17,15 +19,11 @@ BLOCK = 2048
 
 @triton.jit
 def _fwd(h_ptr, o_ptr, n, BLOCK: tl.constexpr):
-    # 64-bit offsets: with 4 x 32K tokens per micro-batch the pair offsets pass 2**31.
     pid = tl.program_id(0).to(tl.int64)
     offs = pid * BLOCK + tl.arange(0, BLOCK).to(tl.int64)
     mask = offs < n
-    pair = tl.load(
-        h_ptr + (offs * 2)[:, None] + tl.arange(0, 2)[None, :],
-        mask=mask[:, None],
-        other=0.0,
-    ).to(tl.float32)
+    pair_offs = (offs * 2)[:, None] + tl.arange(0, 2)[None, :]
+    pair = tl.load(h_ptr + pair_offs, mask=mask[:, None], other=0.0).to(tl.float32)
     g, u = tl.split(pair)
     o = g * tl.sigmoid(g) * u
     tl.store(o_ptr + offs, o.to(o_ptr.dtype.element_ty), mask=mask)
@@ -33,7 +31,6 @@ def _fwd(h_ptr, o_ptr, n, BLOCK: tl.constexpr):
 
 @triton.jit
 def _bwd(h_ptr, do_ptr, dh_ptr, n, BLOCK: tl.constexpr):
-    # 64-bit offsets: with 4 x 32K tokens per micro-batch the pair offsets pass 2**31.
     pid = tl.program_id(0).to(tl.int64)
     offs = pid * BLOCK + tl.arange(0, BLOCK).to(tl.int64)
     mask = offs < n
@@ -44,11 +41,8 @@ def _bwd(h_ptr, do_ptr, dh_ptr, n, BLOCK: tl.constexpr):
     s = tl.sigmoid(g)
     dg = do * u * s * (1.0 + g * (1.0 - s))
     du = do * g * s
-    tl.store(
-        dh_ptr + pair_offs,
-        tl.join(dg, du).to(dh_ptr.dtype.element_ty),
-        mask=mask[:, None],
-    )
+    dh = tl.join(dg, du).to(dh_ptr.dtype.element_ty)
+    tl.store(dh_ptr + pair_offs, dh, mask=mask[:, None])
 
 
 @torch.library.custom_op("tt_fast::swiglu_interleaved", mutates_args=())
