@@ -37,9 +37,11 @@ def compute_ffn_hidden_dim(
     return multiple_of * ((hidden_dim + multiple_of - 1) // multiple_of)
 
 
-# Triton SwiGLU over the interleaved gate/up pairs (fast_swiglu.py) for GPU tensors; on by default,
-# TT_FAST_SWIGLU=0 turns it off.
-_FAST_SWIGLU = os.environ.get("TT_FAST_SWIGLU", "1") == "1"
+# Triton SwiGLU over the interleaved gate/up pairs (fast_swiglu.py) for GPU tensors; on by default on
+# ROCm, where it was measured (MI355X), off elsewhere. TT_FAST_SWIGLU=1 or 0 overrides.
+_FAST_SWIGLU = (
+    os.environ.get("TT_FAST_SWIGLU", "1" if torch.version.hip else "0") == "1"
+)
 
 
 class FeedForward(Module):
