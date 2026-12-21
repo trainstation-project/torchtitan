@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 import torch
 import torch_remat as remat
-from torch.distributed.tensor import DTensor
+from torch.distributed.tensor import DTensor, Replicate
 
 from torchtitan.models.common.activation import BinaryActivationFn, SwiGLU
 from torchtitan.models.common.linear import Linear
@@ -73,7 +73,15 @@ class FeedForward(Module):
             fused_key = f"{prefix}w13.{param_name}"
             if fused_key not in state_dict:
                 continue
-            gate_up = state_dict.pop(fused_key).unflatten(0, (-1, 2))
+            fused = state_dict.pop(fused_key)
+            # As _split_qkv_on_save: gather to Replicate so the unflatten is local
+            # when a Shard(0) split would not divide the rows (e.g. 2 * 9216 rows
+            # over dp_shard=7); stays a DTensor for the copy.
+            if isinstance(fused, DTensor):
+                fused = fused.redistribute(
+                    fused.device_mesh, [Replicate()] * fused.device_mesh.ndim
+                )
+            gate_up = fused.unflatten(0, (-1, 2))
             state_dict[f"{prefix}w1.{param_name}"] = gate_up[:, 0].contiguous()
             state_dict[f"{prefix}w3.{param_name}"] = gate_up[:, 1].contiguous()
 
@@ -85,8 +93,16 @@ class FeedForward(Module):
             up_key = f"{prefix}w3.{param_name}"
             if gate_key not in state_dict or up_key not in state_dict:
                 continue
+            gate, up = state_dict.pop(gate_key), state_dict.pop(up_key)
+            # As _merge_qkv_on_load: gather to Replicate so the flatten is local;
+            # stays a DTensor so the result can be copied into the sharded w13.
+            if isinstance(gate, DTensor):
+                gate, up = (
+                    t.redistribute(t.device_mesh, [Replicate()] * t.device_mesh.ndim)
+                    for t in (gate, up)
+                )
             state_dict[f"{prefix}w13.{param_name}"] = torch.stack(
-                [state_dict.pop(gate_key), state_dict.pop(up_key)], dim=1
+                [gate, up], dim=1
             ).flatten(0, 1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
