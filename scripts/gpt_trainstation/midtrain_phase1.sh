@@ -44,11 +44,6 @@ fi
 DATA_PATHS="$(paste -sd, <<< "${PREFIXES}")"
 read -r -a WEIGHTS <<< "$(awk '{print $1}' "${BLEND}" | paste -sd' ')"
 
-TOKENIZER_REPO="trainstation-project/deepseek-v4-d1-tokenizer-digit-split"
-if [[ ! -f "assets/hf/${TOKENIZER_REPO#*/}/tokenizer.json" ]]; then
-    python scripts/download_hf_assets.py --repo_id "${TOKENIZER_REPO}" --assets tokenizer
-fi
-
 # MegatronDataLoader compiles C++ helpers on first use, which needs ninja on PATH.
 if ! command -v ninja >/dev/null; then
     NINJA_BIN_DIR="$(python -c 'import ninja; print(ninja.BIN_DIR)')"

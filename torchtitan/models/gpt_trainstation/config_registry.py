@@ -419,6 +419,7 @@ def gpt_trainstation_4b_midtrain_32k(
     samples, four per GPU and micro-batch, 128 per step (4M tokens). Pass the data mix with
     ``--dataloader.data_paths`` / ``--dataloader.data_weights``."""
     config = gpt_trainstation_4b_128k(seq_len=seq_len)
+    config.hf_assets_path = "./tests/assets/tokenizer"
     context_len = config.training.max_context_length
     assert isinstance(config.dataloader, MegatronDataLoader.Config)
     config.dataloader.sequence_length = context_len
