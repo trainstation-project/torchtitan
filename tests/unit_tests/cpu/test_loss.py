@@ -541,6 +541,14 @@ class _RecordingFSDPLinear(nn.Linear):
     def set_requires_gradient_sync(self, enabled, *, recurse):
         self.events.append(f"gradient_sync({enabled})")
 
+    def set_requires_all_reduce(self, enabled, *, recurse):
+        self.events.append(f"all_reduce({enabled})")
+
+    def _get_fsdp_state(self):
+        return SimpleNamespace(
+            _fsdp_param_groups=[SimpleNamespace(all_reduce_grads=True)]
+        )
+
     def unshard(self):
         self.events.append("unshard")
 
@@ -550,6 +558,73 @@ class _RecordingFSDPLinear(nn.Linear):
     def forward(self, input):
         self.events.append("forward")
         return super().forward(input)
+
+
+class TestChunkedLossHSDP(DTensorTestBase):
+    @property
+    def world_size(self):
+        return 4
+
+    @property
+    def device_type(self):
+        return "cpu"
+
+    @with_comms
+    def test_gradient_accumulation_keeps_fsdp_settings(self):
+        """The trainer turns the HSDP replicate all-reduce off and keeps parameters unsharded for all but the last
+        micro-batch. The chunked loss toggles lm_head's gradient sync around its chunks; that must neither
+        all-reduce nor reshard early (no all-gather after the first micro-batch, no gradient left on the unsharded
+        parameter), and the accumulated gradient must be the average over all ranks and micro-batches."""
+        from torch.distributed.fsdp import fully_shard
+
+        dim, vocab, tokens, num_microbatches = 8, 16, 4, 3
+        mesh = init_device_mesh(
+            "cpu", (2, 2), mesh_dim_names=("dp_replicate", "dp_shard")
+        )
+        torch.manual_seed(0)
+        reference_head = nn.Linear(dim, vocab, bias=False)
+        lm_head = nn.Linear(dim, vocab, bias=False)
+        lm_head.load_state_dict(reference_head.state_dict())
+        fully_shard(lm_head, mesh=mesh)
+        chunked_loss = ChunkedLossWrapper(ChunkedLossWrapper.Config(num_chunks=2))
+        chunked_loss.set_lm_head(lm_head)
+        reference_loss = ChunkedLossWrapper(ChunkedLossWrapper.Config(num_chunks=2))
+        reference_loss.set_lm_head(reference_head)
+
+        def batch(rank, microbatch):
+            g = torch.Generator().manual_seed(100 * rank + microbatch)
+            x = torch.randn(tokens, dim, generator=g, requires_grad=True)
+            return x, torch.randint(0, vocab, (tokens,), generator=g)
+
+        replicate_group = mesh.get_group("dp_replicate")
+        for microbatch in range(num_microbatches):
+            is_last = microbatch == num_microbatches - 1
+            lm_head.set_reshard_after_backward(is_last)
+            lm_head.set_requires_all_reduce(is_last)
+            with patch(
+                "torch.distributed.all_reduce", wraps=dist.all_reduce
+            ) as all_reduce, patch(
+                "torch.distributed.all_gather_single", wraps=dist.all_gather_single
+            ) as all_gather:
+                loss, _ = chunked_loss(*batch(self.rank, microbatch))
+                loss.backward()
+            groups = [c.kwargs.get("group") for c in all_reduce.call_args_list]
+            self.assertEqual(groups.count(replicate_group), int(is_last))
+            if microbatch > 0:
+                self.assertEqual(all_gather.call_count, 0)
+            if not is_last:
+                for group in lm_head._get_fsdp_state()._fsdp_param_groups:
+                    for fsdp_param in group.fsdp_params:
+                        self.assertIsNone(fsdp_param.unsharded_param.grad)
+
+        for rank in range(self.world_size):
+            for microbatch in range(num_microbatches):
+                loss, _ = reference_loss(*batch(rank, microbatch))
+                loss.backward()
+        torch.testing.assert_close(
+            lm_head.weight.grad.full_tensor(),
+            reference_head.weight.grad / self.world_size,
+        )
 
 
 class TestChunkedLossWrapper(unittest.TestCase):
@@ -822,6 +897,14 @@ class TestChunkedLossWrapper(unittest.TestCase):
 
             def set_requires_gradient_sync(self, enabled, *, recurse):
                 events.append(f"set_requires_gradient_sync({enabled})")
+
+            def set_requires_all_reduce(self, enabled, *, recurse):
+                events.append(f"set_requires_all_reduce({enabled})")
+
+            def _get_fsdp_state(self):
+                return SimpleNamespace(
+                    _fsdp_param_groups=[SimpleNamespace(all_reduce_grads=True)]
+                )
 
             def unshard(self):
                 events.append("unshard")

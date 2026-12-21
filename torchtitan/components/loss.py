@@ -580,11 +580,20 @@ class ChunkedLossWrapper(BaseLoss):
             metrics: dict[str, torch.Tensor] = {}
 
             fsdp_enabled = isinstance(lm_head, FSDPModule)
+            requires_reshard = requires_all_reduce = True
             # Disable FSDP reshard on lm_head to keep its weight unsharded across
             # all outputs and chunks, avoiding repeated all-gathers. Coalesce
             # gradient synchronization into one reduce-scatter at the final chunk
             # by disabling it for chunks 0..N-2.
             if fsdp_enabled:
+                # Keep the trainer's gradient-accumulation settings: no HSDP replicate
+                # all-reduce (which set_requires_gradient_sync turns back on) and no
+                # reshard before the last group when it turned those off.
+                groups = lm_head._get_fsdp_state()._fsdp_param_groups
+                requires_reshard = all(
+                    getattr(g, "reshard_after_backward", True) for g in groups
+                )
+                requires_all_reduce = all(g.all_reduce_grads for g in groups)
                 lm_head.set_reshard_after_forward(False)
                 lm_head.set_reshard_after_backward(False)
                 lm_head.set_requires_gradient_sync(False, recurse=False)
@@ -601,6 +610,9 @@ class ChunkedLossWrapper(BaseLoss):
                 if fsdp_enabled and chunk_index == num_chunks - 1:
                     lm_head.set_requires_gradient_sync(  # pyrefly: ignore[not-callable]
                         True, recurse=False
+                    )
+                    lm_head.set_requires_all_reduce(  # pyrefly: ignore[not-callable]
+                        requires_all_reduce, recurse=False
                     )
 
                 h_chunks = tuple(
@@ -636,7 +648,7 @@ class ChunkedLossWrapper(BaseLoss):
                             grad_accumulator.add(h_chunk.grad)
                             h_chunk.grad = None
 
-            if fsdp_enabled:
+            if fsdp_enabled and requires_reshard:
                 lm_head.set_reshard_after_forward(True)
                 lm_head.set_reshard_after_backward(True)
                 lm_head.reshard()

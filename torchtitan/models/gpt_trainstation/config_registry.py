@@ -412,6 +412,49 @@ def gpt_trainstation_4b_sft(
     return config
 
 
+def gpt_trainstation_4b_midtrain_32k(
+    seq_len: int | None = 32768,
+) -> GptTrainstationTrainer.Config:
+    """Phase 1 midtraining of the 4b checkpoint at 32K context: ``gpt_trainstation_4b_128k``'s setup with 32K
+    samples, four per GPU and micro-batch, 128 per step (4M tokens). Pass the data mix with
+    ``--dataloader.data_paths`` / ``--dataloader.data_weights``."""
+    config = gpt_trainstation_4b_128k(seq_len=seq_len)
+    config.hf_assets_path = "./tests/assets/tokenizer"
+    context_len = config.training.max_context_length
+    assert isinstance(config.dataloader, MegatronDataLoader.Config)
+    config.dataloader.sequence_length = context_len
+    config.training.num_tokens_per_microbatch_per_dp_rank = 4 * context_len
+    config.training.num_tokens_per_train_step = 128 * context_len
+    # Recomputing every block's forward in the backward costs a quarter of the GEMM time. A block that keeps its
+    # activations instead needs ~11.4 GiB at this micro-batch size; 12 of the 32 fit in a MI355X's 288 GiB
+    # (Phase 1 run, 8x MI355X: peak reserved 95 -> 232 GiB, step time -4.6%).
+    ac = config.activation_checkpoint
+    assert isinstance(ac, RegionAC.Config)
+    ac.num_layers_no_ac = 12
+    return config
+
+
+def gpt_trainstation_4b_midtrain_32k_resume(
+    seq_len: int | None = 32768,
+) -> GptTrainstationTrainer.Config:
+    """``gpt_trainstation_4b_midtrain_32k`` continuing the pretraining run: loads the model and AdamW state (pass
+    ``--checkpoint.exclude_from_loading dataloader,lr_scheduler,train_state`` on the first launch), skips warmup
+    and decays the LR linearly from the pretraining run's LR at the checkpoint to half of it, over 17,030 steps at
+    the pretraining batch size (224 x 32K = 7,340,032 tokens; 125B tokens in all). The LR is the 2T-token
+    checkpoint's (trainstation-project/3p5b-6t-pretrain-2.0T, step 272,000 of peak 3e-4, 10,000 warmup steps,
+    cosine to 3e-5 over 860,000 steps); from the 1T-token one (step 136,000) pass ``--lr 2.86e-4``."""
+    config = gpt_trainstation_4b_midtrain_32k(seq_len=seq_len)
+    config.lr = 2.41e-4  # every param group's lr (GptTrainstationTrainer)
+    config.lr_scheduler.warmup_steps = 0
+    config.lr_scheduler.decay_ratio = 1.0
+    config.lr_scheduler.decay_type = "linear"
+    config.lr_scheduler.min_lr_factor = 0.5
+    config.training.num_tokens_per_train_step = 224 * config.training.max_context_length
+    config.training.steps = 17030
+    config.checkpoint.initial_load_model_only = False
+    return config
+
+
 def gpt_trainstation_7b(
     seq_len: int | None = None,
 ) -> GptTrainstationTrainer.Config:
