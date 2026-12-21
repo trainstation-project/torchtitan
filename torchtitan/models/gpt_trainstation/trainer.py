@@ -64,10 +64,10 @@ def causal_attention_pairs(positions_T: torch.Tensor) -> int:
 
 
 class _DocumentAttentionMetrics:
-    """Logs ``mfu(%)`` and ``tflops`` counting causal attention within each
-    document piece (from every batch's ``positions``) in place of torchtitan's,
-    which count every ``max_context_length`` row as one full non-causal
-    sequence. The console line still prints torchtitan's values."""
+    """Logs ``mfu_causal(%)`` and ``tflops_causal``, counting causal attention
+    within each document piece (from every batch's ``positions``), next to
+    torchtitan's ``mfu(%)`` and ``tflops``, which count every
+    ``max_context_length`` row as one full non-causal sequence."""
 
     def _setup_document_attention_metrics(self: Any) -> None:
         self._attention_pairs = 0
@@ -136,9 +136,8 @@ class _DocumentAttentionMetrics:
         matmul = self._matmul_flops_per_token * mp.ntokens_since_last_log / non_dp
         attention = self._attention_flops_per_pair * pairs.item() / world_size / non_dp
         return {
-            # Replace torchtitan's mfu(%) and tflops (extra metrics win).
-            "mfu(%)": 100 * (matmul + attention) / seconds / mp.gpu_peak_flops,
-            "tflops": (matmul + attention) / seconds / 1e12,
+            "mfu_causal(%)": 100 * (matmul + attention) / seconds / mp.gpu_peak_flops,
+            "tflops_causal": (matmul + attention) / seconds / 1e12,
             "attention_flops(%)": 100 * attention / (matmul + attention),
         }
 
