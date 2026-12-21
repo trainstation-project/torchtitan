@@ -16,7 +16,9 @@
 #                    from $DATA_ROOT/... instead (unset reads msc:// through multi-storage-client)
 #   DATA_CACHE_PATH  sample index cache (default ./outputs/megatron-cache/<blend name>)
 #   BALANCE_WINDOW   global micro-batches per cost-balancing window (default 32; 0 disables)
-#   NGPU, LOG_RANK   forwarded to run_train.sh (defaults 8 and 0)
+#   NGPU, LOG_RANK   GPUs per node and the local rank that logs (defaults 8 and 0)
+#   NNODES           nodes (default 1, through run_train.sh); more than 1 runs torchrun on every node with
+#                    NODE_RANK, MASTER_ADDR and MASTER_PORT (default 29500)
 #   CONFIG           config_registry function (default gpt_trainstation_4b_midtrain_32k_resume continues the
 #                    pretraining run's optimizer and LR; gpt_trainstation_4b_midtrain_32k restarts them)
 #   TUNABLEOP_RESULTS  TunableOp GEMM results (default tunableop/results_mi355x_<micro-batch>.csv for this
@@ -75,7 +77,15 @@ if [[ "${CONFIG}" == *_resume ]]; then
     compgen -G "${DUMP}/checkpoint/step-*/.metadata" >/dev/null ||
         FIRST_LAUNCH_ARGS=(--checkpoint.exclude_from_loading dataloader,lr_scheduler,train_state)
 fi
-MODULE=gpt_trainstation CONFIG="${CONFIG}" exec ./run_train.sh \
+LAUNCH=(./run_train.sh)
+if [[ "${NNODES:-1}" != 1 ]]; then
+    export PYTORCH_ALLOC_CONF=expandable_segments:True
+    LAUNCH=(torchrun --nnodes "${NNODES}" --nproc_per_node "${NGPU:-8}" --node_rank "${NODE_RANK:?NODE_RANK is required}"
+        --master_addr "${MASTER_ADDR:?MASTER_ADDR is required}" --master_port "${MASTER_PORT:-29500}"
+        --local-ranks-filter "${LOG_RANK:-0}" --role rank --tee 3
+        -m torchtitan.train --module gpt_trainstation --config "${CONFIG}")
+fi
+MODULE=gpt_trainstation CONFIG="${CONFIG}" exec "${LAUNCH[@]}" \
     --checkpoint.initial_load_path "${CKPT}" \
     --dataloader.data_paths "${DATA_PATHS}" \
     --dataloader.data_weights "${WEIGHTS[@]}" \
