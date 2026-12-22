@@ -79,7 +79,9 @@ matches).
 | mix | tokens a pass | steps for 2 passes |
 |---|---|---|
 | `mix-p3-1222` | 25.69B | 7,002 (config default) |
+| `mix-p3-1222-rts` (the launch mix, chosen 12/22) | 26.33B | 7,174 |
 | `mix-p3-1222-clean` | 25.51B | 6,952 |
 | `mix-p3-1222-clean-rts` | 26.06B | 7,102 |
 
-Pass the steps with `--training.steps` when using a mix other than `mix-p3-1222`.
+Pass the steps with `--training.steps` when using a mix other than `mix-p3-1222`. Every mix has an eval split
+(`eval/`, 1% of rows by task); train row counts in each mix folder are twice the table's for the agentic sets.
