@@ -25,6 +25,9 @@ whose text contains one of those strings are dropped at tokenization.
 
 ## node/
 
+See `LAUNCH.md` for the real 4-node run.
+
+
 The scripts as run on the MI355X nodes (paths under `/mnt/shared/charlie/phase3`): `env.sh` (venv, tokenizer,
 caches), `prepare_single_turn_all.sh`, `tokenize_agentic.sh` (12/21 SWE sets), `tokenize_agentic_1222.sh`
 (12/22 sets), `tokenize_rts.sh`, `make_mix_1222.sh`, `run.sh` (one training segment, W&B optional) and

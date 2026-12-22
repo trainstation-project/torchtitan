@@ -1,0 +1,67 @@
+# Launching the real Phase 3 run (4 nodes x 7 MI355X)
+
+Launch after Phase 2 (`p2-28gpu-2t-phase2-1222-bw4b`, 6,812 steps) has written its final checkpoint. Phase 2 runs
+with `--checkpoint.no-last-save-model-only`, so `step-6812` is a full checkpoint (model and AdamW).
+
+## Inputs
+
+| what | value |
+|---|---|
+| code | a checkout of this branch on shared storage, e.g. `git -C <repo> worktree add /mnt/shared/charlie/phase3/tt-phase3-<sha> <sha>` (do not edit it while the run uses it) |
+| CKPT | `/mnt/shared/ziming/runs/phase1-4node/p2-28gpu-2t-phase2-1222-bw4b/dump/checkpoint/step-6812` (check `.metadata` exists) |
+| DATA | `/mnt/shared/charlie/phase3/tok/mix-p3-1222` (or `mix-p3-1222-rts` with `STEPS=7174`) |
+| STEPS | 7002 (the config default; the LR decays linearly over it) |
+| nodes | the 4 holder pods of the Phase 2 run (Job `gpu32-tt-holder-*`), node rank = `JOB_COMPLETION_INDEX` |
+| GPUs | torchrun `--nproc_per_node 7` uses GPUs 0-6 of each node; HSDP replicate 4 (one per node) x shard 7 (inside a node) |
+| W&B | project `main-runs`, `WANDB_ID=p3-28gpu-phase3-<date>`, group `phase3` |
+
+## Start (in every holder pod, node 0 first or all at once)
+
+```
+RUN=p3-28gpu-phase3-1223a MASTER=<node 0 host IP> PORT=29840 \
+CODE=/mnt/shared/charlie/phase3/tt-phase3-<sha> \
+CKPT=/mnt/shared/ziming/runs/phase1-4node/p2-28gpu-2t-phase2-1222-bw4b/dump/checkpoint/step-6812 \
+DATA=/mnt/shared/charlie/phase3/tok/mix-p3-1222 WANDB_ID=p3-28gpu-phase3-1223a \
+nohup bash $CODE/scripts/gpt_trainstation/phase3/node/tt_run_phase3.sh &
+```
+
+Logs: `/mnt/shared/charlie/phase3/runs/$RUN/logs/node<k>.log` (rank 0 of each node only). Checkpoints:
+`runs/$RUN/dump/checkpoint/step-N` every 50 steps, latest 3 kept, written asynchronously; the last step's save is
+full (`--checkpoint.no-last-save-model-only`).
+
+## Check in the first 10 steps
+
+- The log shows `--dataloader.window_steps 2` (the launcher computes 56 / 28) and the first launch excludes
+  `dataloader,lr_scheduler,train_state` from loading.
+- LR at step 1 is 6.025e-5 (W&B `lr`), falling by about 4.3e-9 a step.
+- 7,340,032 tokens per step: global batch 56 rows of 131,072, 2 micro-batches per rank.
+- Loss close to the one-node test run's at the same steps (`p3-1node-1222`, W&B project `phase3-prep`): the
+  packer builds the same 56 rows per step on 8 GPUs x window 7 and on 28 GPUs x window 2.
+- Step time about 25 s (window 2 on 28 GPUs: about 49 h for 7,002 steps).
+
+## After a crash
+
+Run the same command again with the same `RUN`: the run resumes from its newest complete checkpoint, data loader
+included (it packs the window it stopped in again). Do not pass a new seed or `skip_rows`. If a checkpoint is
+incomplete (no `.metadata`), delete that step folder first.
+
+## Checkpoints to keep
+
+`keep-latest-k 3` deletes old checkpoints. To keep the end of pass 1 (one pass = 3,501 steps) and two others,
+start next to the run:
+
+```
+nohup bash $CODE/scripts/gpt_trainstation/phase3/node/keep_checkpoints.sh \
+  /mnt/shared/charlie/phase3/runs/$RUN/dump 1750 3500 5250 > /mnt/shared/charlie/phase3/runs/$RUN/logs/keep.log 2>&1 &
+```
+
+It copies each step to `dump/keep/step-N` (41 GB each) once the save is complete.
+
+## Traps
+
+- Without `--checkpoint.no-load-only` the run saves nothing (the pretraining config sets `load_only`); the 4-node
+  script passes it.
+- Without `--checkpoint.no-last-save-model-only` the last save has no optimizer state; the 4-node script passes it.
+- `--training.steps` sets the LR schedule length; keep 7002 for `mix-p3-1222`.
+- To stop a run, stop the launcher's torchrun on every node; do not edit launch scripts on shared disk while a
+  run started from them is running (bash reads scripts as it goes).
