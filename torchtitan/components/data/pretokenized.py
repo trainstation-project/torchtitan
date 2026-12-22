@@ -145,6 +145,7 @@ class _BalancedPacker:
         world,
         rank,
         context: DatasetBuildContext,
+        pair_passes: bool = False,
     ):
         import grain.python as grain
 
@@ -155,6 +156,7 @@ class _BalancedPacker:
             context.num_tokens_per_batch,
         )
         self.seed, self.window = seed, 0
+        self.pair_passes = pair_passes
         # Every rank reads the whole stream (dp_world_size=1): packing is global, then each rank keeps its row.
         policy = DatasetIterationPolicy(
             seed=seed,
@@ -226,6 +228,11 @@ class _BalancedPacker:
         # in a random order: in cost order every window would go from long to short documents. The order is
         # seeded by the window, so every rank draws the same one.
         order = np.random.default_rng((self.seed, self.window)).permutation(g)
+        if self.pair_passes:
+            # Passes are in cost order (pass 0 the heaviest); pass k runs next to pass g - 1 - k, so an optimizer
+            # step of two passes holds one heavy and one light pass. The pairs run in a random order.
+            pairs = np.random.default_rng((self.seed, self.window)).permutation(g // 2)
+            order = [s for k in pairs for s in (int(k), g - 1 - int(k))]
         self.window += 1
         for s in order:  # this rank keeps one row of each step
             self.steps.append([docs[i] for i in rows[keep[s * world + self.rank]]])
@@ -305,6 +312,12 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
         passes per optimizer step, tokens per step / (data-parallel ranks x tokens per micro-batch), so that
         sorting only balances the GPUs within a step: 2 on 28 GPUs, 7 on 8 GPUs (56 rows of 128K per step)."""
 
+        pair_passes: bool = False
+        """Deal a window's passes in pairs of one heavy and one light pass (pass k next to pass
+        window_steps - 1 - k, by cost) instead of in random order. Meant for two passes per optimizer step with a
+        window of several steps, e.g. window_steps 4 on 28 GPUs, so every step mixes long and short rows. Needs an
+        even window_steps."""
+
         skip_rows: int = 0
         """Rows of the stream to skip on every rank before the first one (to replay a run from a known step:
         steps x gradient accumulation steps)."""
@@ -321,6 +334,11 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
     ) -> None:
         import grain.python as grain
 
+        if config.pair_passes and config.window_steps % 2:
+            raise ValueError(
+                f"--dataloader.pair_passes needs an even --dataloader.window_steps, got {config.window_steps}"
+            )
+
         self.max_num_documents = config.max_num_documents
         context = DatasetBuildContext(
             tokenizer=None,
@@ -335,6 +353,7 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
             split=config.split,
             seed=config.seed,
             window_steps=config.window_steps,
+            pair_passes=config.pair_passes,
             world=dp_world_size,
             rank=dp_rank,
             context=context,
