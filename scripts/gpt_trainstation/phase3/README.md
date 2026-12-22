@@ -58,3 +58,28 @@ caches), `prepare_single_turn_all.sh`, `tokenize_agentic.sh` (12/21 SWE sets), `
 One pass 25.69B tokens (3,501 steps); two passes 51.4B (7,002 steps, the config default). Single-turn 10.70B
 unique, agentic 7.49B unique. `mix-p3-1222-rts` adds RTS resolved traces (16,749 rows, 0.317B; 52.7B, 7,174
 steps).
+
+## Verifier-access filter (`mix-p3-1222-clean`, `mix-p3-1222-clean-rts`)
+
+`tokenize_traces.py --drop-verifier-access` drops rollouts whose commands list or read `/tests`, read
+`/logs/verifier`, or search for grading files (`verifier_access.py`); `node/tokenize_clean_1222.sh` applies it to
+the SWE sets and RTS resolved. The terminal sets are kept as in `mix-p3-1222` (at most 26 hits each, mostly false
+matches).
+
+| set | rollouts dropped (/tests, /logs/verifier, grading search) | train rows | tokens |
+|---|---|---|---|
+| scale-swe | 261 (20, 136, 105) | 61,290 | 1.388B |
+| swe-rebench-v2.1 | 538 (31, 384, 123) | 77,056 | 1.988B |
+| openswe | 694 (50, 432, 212) | 57,248 | 1.795B |
+| openswe-goldeval | 61 (3, 41, 17) | 6,727 | 0.172B |
+| v2-extra-py | 222 (3, 160, 59) | 6,243 | 0.230B |
+| mimo-code | 33 (1, 19, 13) | 5,779 | 0.188B |
+| RTS resolved | 1,643 (900, 518, 225) | 15,139 | 0.276B |
+
+| mix | tokens a pass | steps for 2 passes |
+|---|---|---|
+| `mix-p3-1222` | 25.69B | 7,002 (config default) |
+| `mix-p3-1222-clean` | 25.51B | 6,952 |
+| `mix-p3-1222-clean-rts` | 26.06B | 7,102 |
+
+Pass the steps with `--training.steps` when using a mix other than `mix-p3-1222`.
