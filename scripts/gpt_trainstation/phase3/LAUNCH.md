@@ -9,15 +9,17 @@ with `--checkpoint.no-last-save-model-only`, so `step-6812` is a full checkpoint
 |---|---|
 | code | a checkout of this branch on shared storage, e.g. `git -C <repo> worktree add /mnt/shared/charlie/phase3/tt-phase3-<sha> <sha>` (do not edit it while the run uses it) |
 | CKPT | `/mnt/shared/ziming/runs/phase1-4node/p2-28gpu-2t-phase2-1222-bw4b/dump/checkpoint/step-6812` (check `.metadata` exists) |
-| DATA | `/mnt/shared/charlie/phase3/tok/mix-p3-1222-rts`: Charlie's choice of 12/22 (RTS resolved only, 4 passes) |
-| STEPS | 7174 for that mix (two passes; the LR decays linearly over `--training.steps`, so it must match the mix) |
+| DATA | `/mnt/shared/charlie/phase3/tok/mix-p3-1222-clean-rts-good`: Charlie's choice of 12/22 23:45 UTC (RTS resolved + "likely good" failed rollouts, 4 passes), with the verifier-access filter (the filter itself still to be confirmed; `mix-p3-1222-rts-good` is the same without it) |
+| STEPS | 7736 for that mix (two passes; the LR decays linearly over `--training.steps`, so it must match the mix) |
 
 Mixes and their steps (README has the tables):
 
 | mix | what | STEPS |
 |---|---|---|
-| `mix-p3-1222-rts` | single-turn x2, Qwen4 agentic x4, RTS resolved x4 (chosen 12/22) | 7174 |
-| `mix-p3-1222-clean-rts` | the same with the verifier-access filter on the SWE sets and RTS (not decided yet) | 7102 |
+| `mix-p3-1222-clean-rts-good` | single-turn x2, Qwen4 agentic x4, RTS resolved + likely good x4, verifier-access filter on SWE and RTS (launch mix) | 7736 |
+| `mix-p3-1222-rts-good` | the same without the filter | 7878 |
+| `mix-p3-1222-clean-rts` | filtered, RTS resolved only | 7102 |
+| `mix-p3-1222-rts` | unfiltered, RTS resolved only | 7174 |
 | `mix-p3-1222-clean` | filtered, no RTS | 6952 |
 | `mix-p3-1222` | no filter, no RTS (the config default and the one-node rehearsal) | 7002 |
 | nodes | the 4 holder pods of the Phase 2 run (Job `gpu32-tt-holder-*`), node rank = `JOB_COMPLETION_INDEX` |
@@ -30,7 +32,7 @@ Mixes and their steps (README has the tables):
 RUN=p3-28gpu-phase3-1223a MASTER=<node 0 host IP> PORT=29840 \
 CODE=/mnt/shared/charlie/phase3/tt-phase3-<sha> \
 CKPT=/mnt/shared/ziming/runs/phase1-4node/p2-28gpu-2t-phase2-1222-bw4b/dump/checkpoint/step-6812 \
-DATA=/mnt/shared/charlie/phase3/tok/mix-p3-1222-rts STEPS=7174 WANDB_ID=p3-28gpu-phase3-1223a \
+DATA=/mnt/shared/charlie/phase3/tok/mix-p3-1222-clean-rts-good STEPS=7736 WANDB_ID=p3-28gpu-phase3-1223a \
 nohup bash $CODE/scripts/gpt_trainstation/phase3/node/tt_run_phase3.sh &
 ```
 
@@ -42,11 +44,11 @@ full (`--checkpoint.no-last-save-model-only`).
 
 - The log shows `--dataloader.window_steps 2` (the launcher computes 56 / 28) and the first launch excludes
   `dataloader,lr_scheduler,train_state` from loading.
-- LR at step 1 is 6.025e-5 (W&B `lr`), falling by about 4.2e-9 a step (3.0e-5 over 7,174 steps) to 3.0e-5 at the end.
+- LR at step 1 is 6.025e-5 (W&B `lr`), falling by about 3.9e-9 a step (3.0e-5 over 7,736 steps) to 3.0e-5 at the end.
 - 7,340,032 tokens per step: global batch 56 rows of 131,072, 2 micro-batches per rank.
 - Loss close to the one-node test run's at the same steps (`p3-1node-1222`, W&B project `phase3-prep`): the
   packer builds the same 56 rows per step on 8 GPUs x window 7 and on 28 GPUs x window 2.
-- Step time about 25 s (window 2 on 28 GPUs: about 50 h for 7,174 steps).
+- Step time about 25 s (window 2 on 28 GPUs: about 54 h for 7,736 steps).
 
 ## After a crash
 

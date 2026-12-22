@@ -79,9 +79,28 @@ matches).
 | mix | tokens a pass | steps for 2 passes |
 |---|---|---|
 | `mix-p3-1222` | 25.69B | 7,002 (config default) |
-| `mix-p3-1222-rts` (the launch mix, chosen 12/22) | 26.33B | 7,174 |
+| `mix-p3-1222-rts` | 26.33B | 7,174 |
 | `mix-p3-1222-clean` | 25.51B | 6,952 |
 | `mix-p3-1222-clean-rts` | 26.06B | 7,102 |
+| `mix-p3-1222-clean-rts-good` (the launch mix) | 28.39B | 7,736 |
+| `mix-p3-1222-rts-good` | 28.91B | 7,878 |
+
+## RTS "likely good" failed rollouts (`node/tokenize_rts_good_1222.sh`)
+
+Charlie (12/22): include RTS resolved and the failed rollouts that the rules of `rts-filter/bucket.py` put in the
+"keep" bucket: no infra rule (harness exception, sandbox errors, repeated install / network / service errors)
+or degenerate rule (limit hit, loops, format errors, cut-off turns) fired first, and either the task was solved
+by another rollout (4,578) or the agent's last test-like command reported a pass (45,330). 49,908 rollouts;
+none is over 131,072 tokens (longest 109,798).
+
+| part | train rows | tokens (unique) |
+|---|---|---|
+| RTS resolved, filtered | 15,139 | 0.276B |
+| RTS likely good, filtered (4,017 verifier-access and 356 control-token rows dropped) | 45,079 | 1.164B |
+| RTS likely good, unfiltered | 49,024 | 1.292B |
+
+With the likely-good part at 2 passes (1 copy) instead of 4, `mix-p3-1222-clean-rts-good` would be 27.23B a pass,
+7,419 steps (not built).
 
 Pass the steps with `--training.steps` when using a mix other than `mix-p3-1222`. Every mix has an eval split
 (`eval/`, 1% of rows by task); train row counts in each mix folder are twice the table's for the agentic sets.
