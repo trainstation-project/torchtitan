@@ -13,6 +13,8 @@ This is scripts/data/prepare_qwen4_sft.py (same rendering, same split by task pr
 filter for the trainstation-project mini-swe-agent trace sets. ``--outcomes all`` (default) keeps every rollout,
 solved or not. ``--outcomes solved`` keeps ``reward == 1.0`` and, where the row has one, ``oracle_reward == 1.0``
 (the task's gold patch passes its verifier). Rows longer than ``--max-tokens`` are dropped either way.
+``--drop-verifier-access`` also drops rollouts whose commands read or search for the verifier's files
+(``verifier_access.py``).
 """
 
 from __future__ import annotations
@@ -27,10 +29,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "data"))
 import prepare_qwen4_sft as prep  # noqa: E402
+from verifier_access import verifier_access  # noqa: E402
 
 
-def select(records, counts, outcomes):
+def select(records, counts, outcomes, drop_verifier_access=False):
     for r in records:
+        if drop_verifier_access:
+            hit = verifier_access(prep._to_conversation(r)[0])
+            if hit:
+                counts[f"skipped: verifier access ({hit})"] += 1
+                continue
         r.pop(
             "tools", None
         )  # --tools is used for every row (some sets store the row's tools in another layout)
@@ -51,7 +59,12 @@ def tokenize_file(args, path):
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer, trust_remote_code=True)
     counts = collections.Counter()
     rows, row_counts = prep.tokenize_rows(
-        select(prep._read_records(path), counts, args.outcomes),
+        select(
+            prep._read_records(path),
+            counts,
+            args.outcomes,
+            drop_verifier_access=args.drop_verifier_access,
+        ),
         tokenizer,
         max_tokens=args.max_tokens,
         tools=json.loads(Path(args.tools).read_text()),
@@ -73,6 +86,11 @@ def main() -> None:
     parser.add_argument("--reasoning-effort", default="high")
     parser.add_argument("--eval-fraction", type=float, default=0.01)
     parser.add_argument("--num-workers", type=int, default=64)
+    parser.add_argument(
+        "--drop-verifier-access",
+        action="store_true",
+        help="drop rollouts whose commands read or search for the verifier's files (verifier_access.py)",
+    )
     args = parser.parse_args()
 
     rows, counts = [], collections.Counter()
