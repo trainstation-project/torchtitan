@@ -236,19 +236,19 @@ def _balanced_worker(kwargs: dict, queue, skip: int = 0, state: dict | None = No
         queue.put(RuntimeError(f"balanced packing worker failed:\n{traceback.format_exc()}"))
 
 
-def resolve_window_steps(window_steps: int, gradient_accumulation_steps: int | None) -> int:
+def resolve_window_steps(window_steps: int, num_microbatches_per_optimizer_step: int | None) -> int:
     """The passes BalancedPackedSFTDataLoader packs together: ``window_steps`` when positive, else (0) the
     micro-batches of one optimizer step."""
     if window_steps < 0:
         raise ValueError(f"dataloader.window_steps must be >= 0, got {window_steps}")
     if window_steps > 0:
         return window_steps
-    if gradient_accumulation_steps is None or gradient_accumulation_steps < 1:
+    if num_microbatches_per_optimizer_step is None or num_microbatches_per_optimizer_step < 1:
         raise ValueError(
             "dataloader.window_steps 0 means the micro-batches of one optimizer step, but the caller did not "
-            "pass gradient_accumulation_steps; set --dataloader.window_steps to a positive value"
+            "pass num_microbatches_per_optimizer_step; set --dataloader.window_steps to a positive value"
         )
-    return gradient_accumulation_steps
+    return num_microbatches_per_optimizer_step
 
 
 class BalancedPackedSFTDataLoader(BaseDataLoader):
@@ -276,7 +276,7 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
 
         window_steps: int = 0
         """Passes packed and balanced together (one pass = one micro-batch on every rank). 0 (the default) means
-        the micro-batches of one optimizer step (the trainer's gradient accumulation steps), so cost sorting only
+        the micro-batches of one optimizer step (gradient accumulation steps x PP micro-batches), so cost sorting only
         balances the GPUs within a step: 7 on 8 GPUs and 2 on 28 GPUs at 56 rows of 128K per step, 1 when every
         GPU runs one micro-batch per step. A positive value overrides it. Rows are sorted by cost only inside a
         window, so a window that spans optimizer steps groups rows of similar cost into the same step and makes
@@ -287,14 +287,15 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
         steps x gradient accumulation steps)."""
 
     def __init__(self, config: Config, *, dp_world_size: int, dp_rank: int, max_context_length: int,
-                 num_tokens_per_batch: int, gradient_accumulation_steps: int | None = None, **kwargs: Any) -> None:
+                 num_tokens_per_batch: int, num_microbatches_per_optimizer_step: int | None = None,
+                 **kwargs: Any) -> None:
         import grain.python as grain
 
-        window_steps = resolve_window_steps(config.window_steps, gradient_accumulation_steps)
+        window_steps = resolve_window_steps(config.window_steps, num_microbatches_per_optimizer_step)
         self.window_steps = window_steps
         logger.info(
             f"BalancedPackedSFTDataLoader: window_steps {window_steps} (configured {config.window_steps}, "
-            f"gradient accumulation steps {gradient_accumulation_steps})"
+            f"micro-batches per optimizer step {num_microbatches_per_optimizer_step})"
         )
 
         self.max_num_documents = config.max_num_documents

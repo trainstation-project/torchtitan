@@ -96,7 +96,7 @@ def test_loader_resumes_with_the_default_window(tmp_path) -> None:
     def build(**extra):
         return BalancedPackedSFTDataLoader(config, **kwargs, **extra)
 
-    loader = build(gradient_accumulation_steps=3)
+    loader = build(num_microbatches_per_optimizer_step=3)
     try:
         assert loader._packer["window_steps"] == 3
         it = iter(loader)
@@ -110,7 +110,7 @@ def test_loader_resumes_with_the_default_window(tmp_path) -> None:
         loader.close()
 
     # Resume state still restores with the default window.
-    resumed = build(gradient_accumulation_steps=3)
+    resumed = build(num_microbatches_per_optimizer_step=3)
     try:
         resumed.load_state_dict(saved)
         it = iter(resumed)
@@ -121,7 +121,7 @@ def test_loader_resumes_with_the_default_window(tmp_path) -> None:
         resumed.close()
 
     config.window_steps = 5
-    override = build(gradient_accumulation_steps=3)
+    override = build(num_microbatches_per_optimizer_step=3)
     try:
         assert override._packer["window_steps"] == 5
     finally:
