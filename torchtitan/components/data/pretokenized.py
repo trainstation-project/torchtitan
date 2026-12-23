@@ -329,7 +329,12 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
         )
         self._packer = packer
         # What identifies the stream: a saved WindowStart only applies to the same one.
-        self._stream = {"seed": config.seed, "split": config.split, "row_tokens": num_tokens_per_batch}
+        self._stream = {
+            "seed": config.seed,
+            "split": config.split,
+            "row_tokens": num_tokens_per_batch,
+            "max_context_length": max_context_length,
+        }
         # Where the next window starts if the last row handed to the trainer ended a window, None inside a window.
         # Before the first row that is the start of window 0.
         self._window_start: WindowStart | None = WindowStart(window=0, index=0, pending=[])
