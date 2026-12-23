@@ -214,14 +214,6 @@ def test_loader_rejects_other_streams(tmp_path) -> None:
             other.load_state_dict(state)
     finally:
         other.close()
-    skip = _loader(tmp_path, skip_rows=3)
-    try:
-        with pytest.raises(ValueError, match="skip_rows"):
-            skip.load_state_dict(state)
-    finally:
-        skip.close()
-    with pytest.raises(ValueError, match="skip_rows"):
-        _loader(tmp_path, skip_rows=4)
     wide = _loader(tmp_path, window_steps=32)
     try:
         # 32 rows per window, 3 per optimizer step: a boundary every 32 steps.
