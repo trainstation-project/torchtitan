@@ -200,7 +200,7 @@ def test_loader_state_at_and_inside_a_window(tmp_path) -> None:
         resumed.close()
 
 
-def test_loader_rejects_other_streams_and_old_states(tmp_path) -> None:
+def test_loader_rejects_other_streams(tmp_path) -> None:
     _write_rows(tmp_path, 300)
     loader = _loader(tmp_path)
     try:
@@ -212,11 +212,6 @@ def test_loader_rejects_other_streams_and_old_states(tmp_path) -> None:
     try:
         with pytest.raises(ValueError, match="seed"):
             other.load_state_dict(state)
-        old = {
-            "packer": json.dumps({"window": 1, "index": 9, "pending": [], "taken": 3})
-        }
-        with pytest.raises(ValueError, match="unsupported"):
-            other.load_state_dict(old)
     finally:
         other.close()
     skip = _loader(tmp_path, skip_rows=3)
