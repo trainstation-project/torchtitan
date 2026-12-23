@@ -19,6 +19,7 @@ predicted from the tokens before it.
 import glob
 import json
 import logging
+import math
 import multiprocessing as mp
 import os
 import queue
@@ -135,6 +136,9 @@ def pretokenized_sft_dataset(dataset_path: str, *, split: str) -> SingleDatasetC
     )
 
 
+_STATE_VERSION = 2  # version 1: the window start and rows taken (unmerged PR 58), not portable
+
+
 class _BalancedPacker:
     """The packing of BalancedPackedSFTDataLoader, in its worker process (numpy only)."""
 
@@ -156,8 +160,6 @@ class _BalancedPacker:
         self.index = 0  # next stream index to read
         self.pending: list[tuple[int, Any]] = []  # (stream index, document) left over from the last window
         self.steps: list[list[Any]] = []
-        self.start: tuple[int, int, list[int]] = (0, 0, [])  # the current window: number, first index, pending
-        self.taken = 0  # rows of the current window already handed out
 
     def _read(self) -> tuple[int, Any]:
         while True:
@@ -168,7 +170,6 @@ class _BalancedPacker:
 
     def pack_window(self) -> None:
         cap, world, g = self.cap, self.world, self.g
-        self.start, self.taken = (self.window, self.index, [i for i, _ in self.pending]), 0
         entries = self.pending
         total = sum(len(d.input_ids) for _, d in entries)
         while total < world * g * cap:
@@ -206,26 +207,28 @@ class _BalancedPacker:
         """The documents of this rank's next row."""
         if not self.steps:
             self.pack_window()
-        self.taken += 1
         return self.steps.pop(0)
 
-    def state(self) -> dict[str, Any]:
-        """Where the stream is after the last row handed out: enough to pack its window again."""
-        window, index, pending = self.start
-        return {"window": window, "index": index, "pending": pending, "taken": self.taken}
+    def state(self) -> dict[str, Any] | None:
+        """Where the stream is after the last row handed out, or None inside a window.
+
+        At a window boundary the position is global (the next window, the next stream index and the documents left
+        over for it), so it resumes with any number of ranks and any window size. Inside a window it is not saved.
+        """
+        if self.steps:
+            return None
+        return {"window": self.window, "index": self.index, "pending": [i for i, _ in self.pending]}
 
     def restore(self, state: dict[str, Any]) -> None:
         self.window, self.index = state["window"], state["index"]
         self.pending = [(i, self.dataset[i]) for i in state["pending"]]
         self.steps = []
-        for _ in range(state["taken"]):
-            self.next()
 
 
 def _balanced_worker(kwargs: dict, queue, skip: int = 0, state: dict | None = None) -> None:
     try:
         packer = _BalancedPacker(**kwargs)
-        if state is not None:  # a resumed run: pack the window it stopped in, not the stream before it
+        if state is not None:  # a resumed run: go on from the window boundary it stopped at
             packer.restore(state)
         for _ in range(skip):
             packer.next()
@@ -261,8 +264,13 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
     (sum of n + n^2 / 30000 over their documents) and dealt ``dp_world_size`` at a time, one step each, the steps
     of a window in a random order (the same on every rank).
     Positions restart at every document, so neither attention nor a label crosses documents. Packing runs in a
-    spawned process (in a thread it holds the GIL against training). ``state_dict`` holds where the stream was
-    at the start of the current window, so a resumed run packs that one window again and goes on from its row.
+    spawned process (in a thread it holds the GIL against training).
+
+    Resume: ``state_dict`` holds the stream position after the last packing window handed out in full. It does not
+    depend on the number of ranks or the window size, so a run can resume on a different data-parallel degree or
+    window. Inside a window there is no resumable position: periodic checkpoints must fall on window boundaries
+    (``checkpoint_steps``, checked by the trainer at startup; with the default window every step is one), and a
+    final save inside a window stores an incomplete marker that raises on load.
     """
 
     @dataclass(kw_only=True, slots=True)
@@ -284,7 +292,8 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
 
         skip_rows: int = 0
         """Rows of the stream to skip on every rank before the first one (to replay a run from a known step:
-        steps x gradient accumulation steps)."""
+        steps x gradient accumulation steps). A multiple of the window, so the run starts at a window boundary.
+        Not used when the checkpoint restores the loader's position."""
 
     def __init__(self, config: Config, *, dp_world_size: int, dp_rank: int, max_context_length: int,
                  num_tokens_per_batch: int, num_microbatches_per_optimizer_step: int | None = None,
@@ -293,6 +302,13 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
 
         window_steps = resolve_window_steps(config.window_steps, num_microbatches_per_optimizer_step)
         self.window_steps = window_steps
+        if config.skip_rows < 0 or config.skip_rows % window_steps:
+            raise ValueError(
+                f"dataloader.skip_rows ({config.skip_rows}) must be a nonnegative multiple of the window "
+                f"({window_steps} rows per rank)"
+            )
+        # Optimizer steps between window boundaries, the only positions the loader can resume from.
+        self.checkpoint_steps = window_steps // math.gcd(window_steps, num_microbatches_per_optimizer_step or 1)
         logger.info(
             f"BalancedPackedSFTDataLoader: window_steps {window_steps} (configured {config.window_steps}, "
             f"micro-batches per optimizer step {num_microbatches_per_optimizer_step})"
@@ -309,8 +325,11 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
             world=dp_world_size, rank=dp_rank, context=context,
         )
         self._packer = packer
-        self._rows = config.skip_rows  # rows of the stream handed to the trainer (or skipped)
-        self._state: dict[str, Any] | None = None  # the packer's state after the last row handed to the trainer
+        self._check = {"seed": config.seed, "split": config.split, "row_tokens": num_tokens_per_batch}
+        self._skip_rows = config.skip_rows
+        # The state after the last row handed to the trainer: "fresh" before the first row, "boundary" with the
+        # packer's position after a completed window, "incomplete" inside one.
+        self._state: dict[str, Any] = {"kind": "fresh"}
         self._start(skip=config.skip_rows)
 
     def _start(self, *, skip: int = 0, state: dict[str, Any] | None = None) -> None:
@@ -329,26 +348,48 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
                 continue
             if isinstance(item, Exception):
                 raise item
-            row, self._state = item
-            self._rows += 1
+            row, state = item
+            self._state = {"kind": "boundary", **state} if state is not None else {"kind": "incomplete"}
             yield self._collate(row)
 
     def state_dict(self) -> dict[str, Any]:
         # One JSON string: the checkpointer flattens nested values into keys, which must exist again when loading.
         # The state is the same on every rank (they all pack the same stream).
-        return {"rows": self._rows, "packer": json.dumps(self._state) if self._state else ""}
+        if self._state["kind"] == "incomplete":
+            logger.warning(
+                "BalancedPackedSFTDataLoader: saving inside a packing window; this checkpoint cannot restore the "
+                "data loader (load it with --checkpoint.exclude_from_loading dataloader)"
+            )
+        return {"packer": json.dumps({"version": _STATE_VERSION, **self._check, **self._state})}
 
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
-        rows, state = state_dict.get("rows", 0), state_dict.get("packer") or None
-        if isinstance(state, str):
-            state = json.loads(state)
-        if rows != self._rows:
-            self.close()
-            self._rows, self._state = rows, state
-            if state is not None:
-                self._start(state=state)
-            else:  # a checkpoint without the packer's state: read the stream again up to its row
-                self._start(skip=rows)
+        state = json.loads(state_dict["packer"]) if state_dict.get("packer") else {}
+        if state.get("version") != _STATE_VERSION:
+            raise ValueError(
+                f"unsupported BalancedPackedSFTDataLoader state (version {state.get('version')}, expected "
+                f"{_STATE_VERSION}); load the checkpoint with --checkpoint.exclude_from_loading dataloader"
+            )
+        if state["kind"] == "incomplete":
+            raise ValueError(
+                "the checkpoint was saved inside a packing window, so it holds no data loader position; resume from "
+                "a checkpoint at a window boundary, or load this one with --checkpoint.exclude_from_loading dataloader "
+                "to start the data stream again"
+            )
+        for key, value in self._check.items():
+            if state[key] != value:
+                raise ValueError(
+                    f"BalancedPackedSFTDataLoader: the checkpoint has {key} {state[key]}, this run {value}; the "
+                    "position only applies to the same stream (exclude dataloader from loading to start it again)"
+                )
+        if state["kind"] == "fresh":
+            return
+        if self._skip_rows:
+            raise ValueError(
+                "dataloader.skip_rows is set but the checkpoint restores the data loader's position; drop one of them"
+            )
+        self.close()
+        self._state = state
+        self._start(state={k: state[k] for k in ("window", "index", "pending")})
 
     def close(self) -> None:
         if self._proc.is_alive():

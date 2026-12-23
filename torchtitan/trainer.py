@@ -1093,6 +1093,11 @@ class Trainer(torch.distributed.checkpoint.stateful.Stateful, Configurable):
         sl.log_trace_instant("training_start")
 
         self.checkpointer.load(step=config.checkpoint.load_step)
+        self.checkpointer.check_save_steps(
+            loaded_step=self.step,
+            total_steps=config.training.steps,
+            every=self.dataloader.checkpoint_steps,
+        )
 
         # Capture loaded step for relative_step calculation.
         # After checkpoint load: self.step = restored step (e.g. 100), or 0 if fresh.
