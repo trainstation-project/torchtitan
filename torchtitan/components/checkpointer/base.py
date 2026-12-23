@@ -390,6 +390,30 @@ class BaseCheckpointManager(Configurable, ABC):
             return True
         return last_step or curr_step % self.interval == 0
 
+    def check_save_steps(
+        self, *, loaded_step: int, total_steps: int, every: int
+    ) -> None:
+        """Raise if a save before the final step falls between the positions the
+        data loader can resume from (one every ``every`` steps after
+        ``loaded_step``). The final save may fall anywhere."""
+        if every == 1 or not self.enable or self.load_only:
+            return
+        first = (loaded_step // self.interval + 1) * self.interval
+        steps = list(range(first, total_steps, self.interval))
+        if loaded_step == 0 and self.enable_first_step_checkpoint and total_steps > 1:
+            steps.insert(0, 1)
+        bad = [s for s in steps if (s - loaded_step) % every]
+        if bad:
+            raise ValueError(
+                f"The checkpoint at step {bad[0]} falls inside a data loader packing "
+                f"window: the loader can resume only every {every} steps from step "
+                f"{loaded_step}. Set --checkpoint.interval to a multiple of {every} "
+                "(and resume from a checkpoint at such a step), or set "
+                "--dataloader.window_steps to a divisor of the micro-batches of one "
+                "optimizer step (0 means one step). "
+                "--checkpoint.enable_first_step_checkpoint needs a window of one step."
+            )
+
     def _create_checkpoint_id(self, step: int, folder: str = "") -> str:
         """Standardized checkpoint path, e.g. ``checkpoints/step-100``."""
         folder = folder or self.folder
