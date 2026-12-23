@@ -82,8 +82,26 @@ matches).
 | `mix-p3-1222-rts` | 26.33B | 7,174 |
 | `mix-p3-1222-clean` | 25.51B | 6,952 |
 | `mix-p3-1222-clean-rts` | 26.06B | 7,102 |
-| `mix-p3-1222-clean-rts-good` (the launch mix) | 28.39B | 7,736 |
+| `mix-p3-1222-clean-rts-good` | 28.39B | 7,736 |
 | `mix-p3-1222-rts-good` | 28.91B | 7,878 |
+| `mix-p3-1222-clean-rts-good-iflast` (the launch mix) | 28.39B | 7,736 |
+| `mix-p3-1222-rts-good-iflast` | 28.91B | 7,878 |
+
+## if_sft_v2: loss on the last assistant turn only (`last_turn_loss.py`, `node/if_last_turn_1222.sh`)
+
+Charlie (12/23) approved training if_sft_v2 as Shubham did. `prepare_qwen4_sft.py` puts the loss on every
+assistant turn, but if-sft-v2 stores a multi-turn conversation as several rows that share a prefix, one row per
+trained turn, and Shubham's SFT (and the merged math/code/IF run, which read its `pretokenized/` copy) trained the
+last assistant turn of each row only. The Nemotron-SFT-Instruction-Following-Chat-v3 card, one of its sources, also
+says only the last assistant turn should be trained, because earlier turns hold a randomly sampled response.
+
+`last_turn_loss.py` copies `tok/if_sft_v2` to `tok/if_sft_v2_last` with the same rows, split and `input_ids` (checked
+file for file) and the loss on the last run of ones only, after checking that every row has as many runs of ones as
+assistant turns. 39,816 of 620,288 rows (6.4%) have more than one assistant turn; the loss tokens go from 410,855,955
+to 373,156,884 (-9.2%; Shubham's Granite-tokenized copy has 374,761,965, the gap is the tokenizer). The 580,472
+single-turn rows are unchanged. The `-iflast` mixes are the 12/22 mixes with `if_sft_v2_last` in place of
+`if_sft_v2`: same rows and tokens, so the same steps. `tok/if_sft_v2` and the mixes without `-iflast` stay as they
+were.
 
 ## RTS "likely good" failed rollouts (`node/tokenize_rts_good_1222.sh`)
 
@@ -99,7 +117,7 @@ none is over 131,072 tokens (longest 109,798).
 | RTS likely good, filtered (4,017 verifier-access and 356 control-token rows dropped) | 45,079 | 1.164B |
 | RTS likely good, unfiltered | 49,024 | 1.292B |
 
-With the likely-good part at 2 passes (1 copy) instead of 4, `mix-p3-1222-clean-rts-good` would be 27.23B a pass,
+With the likely-good part at 2 passes (1 copy) instead of 4, the launch mix would be 27.23B a pass,
 7,419 steps (not built).
 
 Pass the steps with `--training.steps` when using a mix other than `mix-p3-1222`. Every mix has an eval split

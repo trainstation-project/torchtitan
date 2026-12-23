@@ -9,14 +9,16 @@ with `--checkpoint.no-last-save-model-only`, so `step-6812` is a full checkpoint
 |---|---|
 | code | a checkout of this branch on shared storage, e.g. `git -C <repo> worktree add /mnt/shared/charlie/phase3/tt-phase3-<sha> <sha>` (do not edit it while the run uses it) |
 | CKPT | `/mnt/shared/ziming/runs/phase1-4node/p2-28gpu-2t-phase2-1222-bw4b/dump/checkpoint/step-6812` (check `.metadata` exists) |
-| DATA | `/mnt/shared/charlie/phase3/tok/mix-p3-1222-clean-rts-good`: Charlie's choice of 12/22 23:45 UTC (RTS resolved + "likely good" failed rollouts, 4 passes), with the verifier-access filter (the filter itself still to be confirmed; `mix-p3-1222-rts-good` is the same without it) |
+| DATA | `/mnt/shared/charlie/phase3/tok/mix-p3-1222-clean-rts-good-iflast`: Charlie's choice of 12/22 23:45 UTC (RTS resolved + "likely good" failed rollouts, 4 passes), with the verifier-access filter (the filter itself still to be confirmed; `mix-p3-1222-rts-good-iflast` is the same without it), and if_sft_v2 with the loss on the last assistant turn only (Charlie, 12/23; README) |
 | STEPS | 7736 for that mix (two passes; the LR decays linearly over `--training.steps`, so it must match the mix) |
 
 Mixes and their steps (README has the tables):
 
 | mix | what | STEPS |
 |---|---|---|
-| `mix-p3-1222-clean-rts-good` | single-turn x2, Qwen4 agentic x4, RTS resolved + likely good x4, verifier-access filter on SWE and RTS (launch mix) | 7736 |
+| `mix-p3-1222-clean-rts-good-iflast` | single-turn x2, Qwen4 agentic x4, RTS resolved + likely good x4, verifier-access filter on SWE and RTS, if_sft_v2 loss on the last assistant turn (launch mix) | 7736 |
+| `mix-p3-1222-rts-good-iflast` | the same without the filter | 7878 |
+| `mix-p3-1222-clean-rts-good` | the launch mix with if_sft_v2 loss on every assistant turn | 7736 |
 | `mix-p3-1222-rts-good` | the same without the filter | 7878 |
 | `mix-p3-1222-clean-rts` | filtered, RTS resolved only | 7102 |
 | `mix-p3-1222-rts` | unfiltered, RTS resolved only | 7174 |
@@ -32,7 +34,7 @@ Mixes and their steps (README has the tables):
 RUN=p3-28gpu-phase3-1223a MASTER=<node 0 host IP> PORT=29840 \
 CODE=/mnt/shared/charlie/phase3/tt-phase3-<sha> \
 CKPT=/mnt/shared/ziming/runs/phase1-4node/p2-28gpu-2t-phase2-1222-bw4b/dump/checkpoint/step-6812 \
-DATA=/mnt/shared/charlie/phase3/tok/mix-p3-1222-clean-rts-good STEPS=7736 WANDB_ID=p3-28gpu-phase3-1223a \
+DATA=/mnt/shared/charlie/phase3/tok/mix-p3-1222-clean-rts-good-iflast STEPS=7736 WANDB_ID=p3-28gpu-phase3-1223a \
 nohup bash $CODE/scripts/gpt_trainstation/phase3/node/tt_run_phase3.sh &
 ```
 
