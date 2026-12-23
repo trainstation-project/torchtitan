@@ -21,8 +21,8 @@
 #                      the same 131,072-token GEMMs; none turns TunableOp off)
 #
 # Set --training.steps to the mix's steps (make_mix.py prints them: 2 passes = 2 x tokens per pass / 7,340,032).
-# A relaunch with the same --dump_folder resumes from its latest checkpoint, the data loader included (it packs
-# the window it stopped in again and goes on from its row).
+# A relaunch with the same --dump_folder resumes from its latest checkpoint, the data loader included (it goes
+# on from the stream position saved after the checkpointed step, on any GPU count).
 set -euo pipefail
 
 : "${CKPT:?CKPT is required: the starting DCP step folder}"
