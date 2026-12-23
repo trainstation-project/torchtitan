@@ -204,6 +204,21 @@ def _balanced_worker(kwargs: dict, queue) -> None:
         queue.put(RuntimeError(f"balanced packing worker failed:\n{traceback.format_exc()}"))
 
 
+def resolve_window_steps(window_steps: int, num_microbatches_per_optimizer_step: int | None) -> int:
+    """The global micro-batches BalancedPackedSFTDataLoader packs together: ``window_steps`` when positive, else (0) the
+    micro-batches of one optimizer step."""
+    if window_steps < 0:
+        raise ValueError(f"dataloader.window_steps must be >= 0, got {window_steps}")
+    if window_steps > 0:
+        return window_steps
+    if num_microbatches_per_optimizer_step is None or num_microbatches_per_optimizer_step < 1:
+        raise ValueError(
+            "dataloader.window_steps 0 means the micro-batches of one optimizer step, but the caller did not "
+            "pass num_microbatches_per_optimizer_step; set --dataloader.window_steps to a positive value"
+        )
+    return num_microbatches_per_optimizer_step
+
+
 class BalancedPackedSFTDataLoader(BaseDataLoader):
     """Packed SFT rows from a pretokenized directory, with equal cost on every data-parallel rank.
 
@@ -226,12 +241,25 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
 
         seed: int = 42
 
-        window_steps: Annotated[int, tyro.conf.Suppress] = 32
-        """Steps packed and balanced together."""
+        window_steps: int = 0
+        """Global micro-batches (one micro-batch on every rank) packed and balanced together. 0 (the default) means
+        the micro-batches of one optimizer step (gradient accumulation steps x PP micro-batches), so cost sorting only
+        balances the GPUs within a step: 7 on 8 GPUs and 2 on 28 GPUs at 56 rows of 128K per step, 1 when every
+        GPU runs one micro-batch per step. A positive value overrides it. Rows are sorted by cost only inside a
+        window, so a window that spans optimizer steps groups rows of similar cost into the same step and makes
+        steps lumpy (all long rows, or all short rows)."""
 
     def __init__(self, config: Config, *, dp_world_size: int, dp_rank: int, max_context_length: int,
-                 num_tokens_per_batch: int, **kwargs: Any) -> None:
+                 num_tokens_per_batch: int, num_microbatches_per_optimizer_step: int | None = None,
+                 **kwargs: Any) -> None:
         import grain.python as grain
+
+        window_steps = resolve_window_steps(config.window_steps, num_microbatches_per_optimizer_step)
+        self.window_steps = window_steps
+        logger.info(
+            f"BalancedPackedSFTDataLoader: window_steps {window_steps} (configured {config.window_steps}, "
+            f"micro-batches per optimizer step {num_microbatches_per_optimizer_step})"
+        )
 
         self.max_num_documents = config.max_num_documents
         context = DatasetBuildContext(
@@ -240,7 +268,7 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
         )
         self._collate = TextCollator(TextCollator.Config(), context=context)
         packer = dict(
-            dataset_path=config.dataset_path, split=config.split, seed=config.seed, window_steps=config.window_steps,
+            dataset_path=config.dataset_path, split=config.split, seed=config.seed, window_steps=window_steps,
             world=dp_world_size, rank=dp_rank, context=context,
         )
         ctx = mp.get_context("spawn")

@@ -390,7 +390,9 @@ def gpt_trainstation_4b_sft(
     format on the kimi-k3-d1 tokenizer. The loss is on the tokens with
     ``loss_mask`` 1 (what the assistant generates). Conversations are packed
     into one 128K row per GPU and step, with attention and positions inside
-    each conversation (``BalancedPackedSFTDataLoader``).
+    each conversation (``BalancedPackedSFTDataLoader``). With one micro-batch
+    per step the loader's default window is 1 step: it balances the GPUs of
+    each step and never moves rows between steps.
 
     AdamW at 1e-5 with cosine decay to 1e-6. The loader repeats the data: set
     ``--training.steps`` to the passes wanted (one pass is the data's tokens /
