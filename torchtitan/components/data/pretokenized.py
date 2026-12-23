@@ -222,13 +222,11 @@ class _BalancedPacker:
         self.steps = []
 
 
-def _balanced_worker(kwargs: dict, queue, skip: int = 0, state: dict | None = None) -> None:
+def _balanced_worker(kwargs: dict, queue, state: dict | None = None) -> None:
     try:
         packer = _BalancedPacker(**kwargs)
         if state is not None:  # a resumed run: go on from the window boundary it stopped at
             packer.restore(state)
-        for _ in range(skip):
-            packer.next()
         while True:
             row = packer.next()
             queue.put((row, packer.state()))
@@ -287,11 +285,6 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
         window, so a window that spans optimizer steps groups rows of similar cost into the same step and makes
         steps lumpy (all long rows, or all short rows)."""
 
-        skip_rows: int = 0
-        """Rows of the stream to skip on every rank before the first one (to replay a run from a known step:
-        steps x gradient accumulation steps). A multiple of the window, so the run starts at a window boundary.
-        Not used when the checkpoint restores the loader's position."""
-
     def __init__(self, config: Config, *, dp_world_size: int, dp_rank: int, max_context_length: int,
                  num_tokens_per_batch: int, num_microbatches_per_optimizer_step: int | None = None,
                  **kwargs: Any) -> None:
@@ -299,11 +292,6 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
 
         window_steps = resolve_window_steps(config.window_steps, num_microbatches_per_optimizer_step)
         self.window_steps = window_steps
-        if config.skip_rows < 0 or config.skip_rows % window_steps:
-            raise ValueError(
-                f"dataloader.skip_rows ({config.skip_rows}) must be a nonnegative multiple of the window "
-                f"({window_steps} rows per rank)"
-            )
         # Optimizer steps between window boundaries, the only positions the loader can resume from.
         self.checkpoint_steps = window_steps // math.gcd(window_steps, num_microbatches_per_optimizer_step or 1)
         logger.info(
@@ -323,16 +311,15 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
         )
         self._packer = packer
         self._check = {"seed": config.seed, "split": config.split, "row_tokens": num_tokens_per_batch}
-        self._skip_rows = config.skip_rows
         # The state after the last row handed to the trainer: "fresh" before the first row, "boundary" with the
         # packer's position after a completed window, "incomplete" inside one.
         self._state: dict[str, Any] = {"kind": "fresh"}
-        self._start(skip=config.skip_rows)
+        self._start()
 
-    def _start(self, *, skip: int = 0, state: dict[str, Any] | None = None) -> None:
+    def _start(self, *, state: dict[str, Any] | None = None) -> None:
         ctx = mp.get_context("spawn")
         self._queue = ctx.Queue(maxsize=12)
-        self._proc = ctx.Process(target=_balanced_worker, args=(self._packer, self._queue, skip, state), daemon=True)
+        self._proc = ctx.Process(target=_balanced_worker, args=(self._packer, self._queue, state), daemon=True)
         self._proc.start()
 
     def __iter__(self) -> Iterator[TrainerBatch]:
@@ -375,10 +362,6 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
                 )
         if state["kind"] == "fresh":
             return
-        if self._skip_rows:
-            raise ValueError(
-                "dataloader.skip_rows is set but the checkpoint restores the data loader's position; drop one of them"
-            )
         self.close()
         self._state = state
         self._start(state={k: state[k] for k in ("window", "index", "pending")})
