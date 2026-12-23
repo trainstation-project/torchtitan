@@ -10,7 +10,17 @@ filter for the trainstation-project mini-swe-agent trace sets. ``--outcomes all`
 solved or not. ``--outcomes solved`` keeps ``reward == 1.0`` and, where the row has one, ``oracle_reward == 1.0``
 (the task's gold patch passes its verifier). Rows longer than ``--max-tokens`` are dropped either way.
 ``--drop-verifier-access`` also drops rollouts whose commands read or search for the verifier's files
-(``verifier_access.py``).
+(``verifier_access.py``). Phase 3 (data_prep_1223) also passes:
+
+- ``--min-assistant-turns 2``: drops rollouts with fewer assistant turns (crashed or one-shot starts).
+- ``--drop-identity``: drops rollouts whose assistant says it is Qwen (``IDENTITY``; first person, so a task that
+  only mentions a Qwen system prompt stays).
+- ``--drop-ids <file>``: drops the rollouts whose ``trial_name`` or ``trajectory_id`` is a line of the file (the
+  tag-based drops of data_prep_1223/swe_tag_drops.py).
+- ``--mask-rejected-turns``: keeps the assistant turns the harness rejected (the next user or tool message starts
+  with one of ``REJECTED``; none of their tool calls ran) in the context but takes them out of the loss, as the
+  trainstation-project trace cards ask. Each assistant turn is one run of ones in ``loss_mask``; a row where the
+  runs and the turns do not match raises.
 """
 
 from __future__ import annotations
@@ -20,6 +30,7 @@ import collections
 import functools
 import json
 import multiprocessing
+import re
 import sys
 from pathlib import Path
 
@@ -27,9 +38,92 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "data"))
 import prepare_qwen4_sft as prep  # noqa: E402
 from verifier_access import verifier_access  # noqa: E402
 
+IDENTITY = re.compile(
+    r"\b(?:I am|I'm)\s+(?:Qwen|Tongyi)\b|\bmy name is Qwen\b|\bQwen, an AI assistant (?:trained|created|developed) by Alibaba"
+)
+REJECTED = (
+    "Your previous response reached the output token limit",
+    "Tool call error:",
+    "Not executed:",
+)
 
-def select(records, counts, outcomes, drop_verifier_access=False):
+
+def _text(value) -> str:
+    return (
+        value if isinstance(value, str) else "" if value is None else json.dumps(value)
+    )
+
+
+def rejected_turns(messages: list[dict]) -> list[int]:
+    """Indices (among the assistant turns) of the turns the harness rejected."""
+    turns, rejected = [
+        i for i, m in enumerate(messages) if m.get("role") == "assistant"
+    ], []
+    for k, i in enumerate(turns):
+        end = turns[k + 1] if k + 1 < len(turns) else len(messages)
+        if any(
+            messages[j].get("role") in ("user", "tool")
+            and _text(messages[j].get("content")).lstrip().startswith(REJECTED)
+            for j in range(i + 1, end)
+        ):
+            rejected.append(k)
+    return rejected
+
+
+def mask_turns(loss_mask: list[int], turns: list[int], num_turns: int) -> list[int]:
+    """``loss_mask`` with the runs of ones of the given assistant turns set to zero."""
+    runs = [
+        i
+        for i in range(len(loss_mask))
+        if loss_mask[i] and (i == 0 or not loss_mask[i - 1])
+    ]
+    if len(runs) != num_turns:
+        raise ValueError(f"{len(runs)} loss runs for {num_turns} assistant turns")
+    mask = list(loss_mask)
+    for k in turns:
+        i = runs[k]
+        while i < len(mask) and mask[i]:
+            mask[i] = 0
+            i += 1
+    return mask
+
+
+def has_identity_claim(messages: list[dict]) -> bool:
+    return any(
+        m.get("role") == "assistant"
+        and IDENTITY.search(
+            _text(m.get("content")) + "\n" + _text(m.get("reasoning_content"))
+        )
+        for m in messages
+    )
+
+
+def select(
+    records,
+    counts,
+    outcomes,
+    drop_verifier_access=False,
+    min_assistant_turns=1,
+    drop_identity=False,
+    drop_ids=frozenset(),
+):
     for r in records:
+        if drop_ids and (r.get("trial_name") or r.get("trajectory_id")) in drop_ids:
+            counts["skipped: --drop-ids"] += 1
+            continue
+        if min_assistant_turns > 1 or drop_identity:
+            messages = prep._to_conversation(r)[0]
+            if (
+                sum(m.get("role") == "assistant" for m in messages)
+                < min_assistant_turns
+            ):
+                counts[
+                    f"skipped: fewer than {min_assistant_turns} assistant turns"
+                ] += 1
+                continue
+            if drop_identity and has_identity_claim(messages):
+                counts["skipped: says it is Qwen"] += 1
+                continue
         if drop_verifier_access:
             hit = verifier_access(prep._to_conversation(r)[0])
             if hit:
@@ -53,20 +147,51 @@ def tokenize_file(args, path):
     from transformers import AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer, trust_remote_code=True)
+    drop_ids = (
+        frozenset(Path(args.drop_ids).read_text().split())
+        if args.drop_ids
+        else frozenset()
+    )
+    return tokenize_records(prep._read_records(path), tokenizer, args, drop_ids)
+
+
+def tokenize_records(records, tokenizer, args, drop_ids=frozenset()):
     counts = collections.Counter()
-    rows, row_counts = prep.tokenize_rows(
-        select(
-            prep._read_records(path),
-            counts,
-            args.outcomes,
-            drop_verifier_access=args.drop_verifier_access,
-        ),
-        tokenizer,
+    kept = select(
+        records,
+        counts,
+        args.outcomes,
+        drop_verifier_access=args.drop_verifier_access,
+        min_assistant_turns=args.min_assistant_turns,
+        drop_identity=args.drop_identity,
+        drop_ids=drop_ids,
+    )
+    kwargs = dict(
         max_tokens=args.max_tokens,
-        tools=json.loads(Path(args.tools).read_text()),
+        tools=json.loads(Path(args.tools).read_text()) if args.tools else None,
         reasoning_effort=args.reasoning_effort,
     )
-    return rows, counts + row_counts
+    if not args.mask_rejected_turns:
+        rows, row_counts = prep.tokenize_rows(kept, tokenizer, **kwargs)
+        return rows, counts + row_counts
+    rows = []
+    for r in kept:
+        row, row_counts = prep.tokenize_rows([r], tokenizer, **kwargs)
+        counts += row_counts
+        if not row:
+            continue
+        messages = prep._to_conversation(r)[0]
+        turns = rejected_turns(messages)
+        input_ids, loss_mask = row[0]
+        if turns:
+            mask = mask_turns(
+                loss_mask, turns, sum(m.get("role") == "assistant" for m in messages)
+            )
+            counts["rejected turns masked"] += len(turns)
+            counts["loss tokens masked"] += sum(loss_mask) - sum(mask)
+            loss_mask = mask
+        rows.append((input_ids, loss_mask))
+    return rows, counts
 
 
 def main() -> None:
@@ -87,6 +212,12 @@ def main() -> None:
         action="store_true",
         help="drop rollouts whose commands read or search for the verifier's files (verifier_access.py)",
     )
+    parser.add_argument("--min-assistant-turns", type=int, default=1)
+    parser.add_argument("--drop-identity", action="store_true")
+    parser.add_argument(
+        "--drop-ids", help="file of trial_name / trajectory_id values to drop"
+    )
+    parser.add_argument("--mask-rejected-turns", action="store_true")
     args = parser.parse_args()
 
     rows, counts = [], collections.Counter()
