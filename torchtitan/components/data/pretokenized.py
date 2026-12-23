@@ -38,7 +38,10 @@ from torchtitan.components.data.dataset import (
 )
 from torchtitan.components.data.loader import BaseDataLoader
 from torchtitan.components.data.sources import HuggingFaceRandomAccessSource
-from torchtitan.components.data.types import DatasetBuildContext, DatasetIterationPolicy
+from torchtitan.components.data.types import (
+    DatasetBuildContext,
+    DatasetIterationPolicy,
+)
 from torchtitan.components.loss import IGNORE_INDEX
 
 __all__ = [
@@ -135,34 +138,14 @@ def pretokenized_sft_dataset(dataset_path: str, *, split: str) -> SingleDatasetC
 class _BalancedPacker:
     """The packing of BalancedPackedSFTDataLoader, in its worker process (numpy only)."""
 
-    def __init__(
-        self,
-        *,
-        dataset_path,
-        split,
-        seed,
-        window_steps,
-        world,
-        rank,
-        context: DatasetBuildContext,
-    ):
+    def __init__(self, *, dataset_path, split, seed, window_steps, world, rank, context: DatasetBuildContext):
         import grain.python as grain
 
-        self.g, self.world, self.rank, self.cap = (
-            window_steps,
-            world,
-            rank,
-            context.num_tokens_per_batch,
-        )
+        self.g, self.world, self.rank, self.cap = window_steps, world, rank, context.num_tokens_per_batch
         self.seed, self.window = seed, 0
         # Every rank reads the whole stream (dp_world_size=1): packing is global, then each rank keeps its row.
         policy = DatasetIterationPolicy(
-            seed=seed,
-            shuffle=True,
-            repeat=True,
-            dp_rank=0,
-            dp_world_size=1,
-            streaming_shuffle_buffer_size=1,
+            seed=seed, shuffle=True, repeat=True, dp_rank=0, dp_world_size=1, streaming_shuffle_buffer_size=1
         )
         # A grain MapDataset: the shuffled, repeated stream by index, None where a row was filtered out.
         self.dataset = pretokenized_sft_dataset(dataset_path, split=split).build(
@@ -171,11 +154,9 @@ class _BalancedPacker:
         if not isinstance(self.dataset, grain.MapDataset):
             raise TypeError("balanced packing needs a random-access dataset")
         self.index = 0  # next stream index to read
-        # (stream index, document) left over from the last window
-        self.pending: list[tuple[int, Any]] = []
+        self.pending: list[tuple[int, Any]] = []  # (stream index, document) left over from the last window
         self.steps: list[list[Any]] = []
-        # The current window: number, first index, pending stream indices.
-        self.start: tuple[int, int, list[int]] = (0, 0, [])
+        self.start: tuple[int, int, list[int]] = (0, 0, [])  # the current window: number, first index, pending
         self.taken = 0  # rows of the current window already handed out
 
     def _read(self) -> tuple[int, Any]:
@@ -187,11 +168,7 @@ class _BalancedPacker:
 
     def pack_window(self) -> None:
         cap, world, g = self.cap, self.world, self.g
-        self.start, self.taken = (
-            self.window,
-            self.index,
-            [i for i, _ in self.pending],
-        ), 0
+        self.start, self.taken = (self.window, self.index, [i for i, _ in self.pending]), 0
         entries = self.pending
         total = sum(len(d.input_ids) for _, d in entries)
         while total < world * g * cap:
@@ -201,7 +178,7 @@ class _BalancedPacker:
         # First-fit decreasing into rows (ties broken by stream order: deterministic on every rank).
         rows: list[list[int]] = []
         free: list[int] = []
-        for i in sorted(range(len(docs)), key=lambda j: (-len(docs[j].input_ids), j)):
+        for i in sorted(range(len(docs)), key=lambda i: (-len(docs[i].input_ids), i)):
             n = len(docs[i].input_ids)
             r = next((r for r in range(len(rows)) if free[r] >= n), None)
             if r is None:
@@ -215,12 +192,7 @@ class _BalancedPacker:
         used = {i for r in keep for i in rows[r]}
         self.pending = [entries[i] for i in range(len(docs)) if i not in used]
         # Attention costs as much per token as the rest of a Granite-3B layer at ~30K tokens.
-        cost = {
-            r: sum(
-                n + n * n / 30000.0 for n in (len(docs[i].input_ids) for i in rows[r])
-            )
-            for r in keep
-        }
+        cost = {r: sum(n + n * n / 30000.0 for n in (len(docs[i].input_ids) for i in rows[r])) for r in keep}
         keep.sort(key=lambda r: (-cost[r], r))
         # Each step gets world consecutive rows by cost, so the ranks of a step have similar cost. The steps run
         # in a random order: in cost order every window would go from long to short documents. The order is
@@ -240,12 +212,7 @@ class _BalancedPacker:
     def state(self) -> dict[str, Any]:
         """Where the stream is after the last row handed out: enough to pack its window again."""
         window, index, pending = self.start
-        return {
-            "window": window,
-            "index": index,
-            "pending": pending,
-            "taken": self.taken,
-        }
+        return {"window": window, "index": index, "pending": pending, "taken": self.taken}
 
     def restore(self, state: dict[str, Any]) -> None:
         self.window, self.index = state["window"], state["index"]
@@ -255,14 +222,10 @@ class _BalancedPacker:
             self.next()
 
 
-def _balanced_worker(
-    kwargs: dict, queue, skip: int = 0, state: dict | None = None
-) -> None:
+def _balanced_worker(kwargs: dict, queue, skip: int = 0, state: dict | None = None) -> None:
     try:
         packer = _BalancedPacker(**kwargs)
-        if (
-            state is not None
-        ):  # a resumed run: pack the window it stopped in, not the stream before it
+        if state is not None:  # a resumed run: pack the window it stopped in, not the stream before it
             packer.restore(state)
         for _ in range(skip):
             packer.next()
@@ -270,14 +233,10 @@ def _balanced_worker(
             row = packer.next()
             queue.put((row, packer.state()))
     except Exception:  # surface loader errors in the trainer
-        queue.put(
-            RuntimeError(f"balanced packing worker failed:\n{traceback.format_exc()}")
-        )
+        queue.put(RuntimeError(f"balanced packing worker failed:\n{traceback.format_exc()}"))
 
 
-def resolve_window_steps(
-    window_steps: int, gradient_accumulation_steps: int | None
-) -> int:
+def resolve_window_steps(window_steps: int, gradient_accumulation_steps: int | None) -> int:
     """The passes BalancedPackedSFTDataLoader packs together: ``window_steps`` when positive, else (0) the
     micro-batches of one optimizer step."""
     if window_steps < 0:
@@ -327,63 +286,36 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
         """Rows of the stream to skip on every rank before the first one (to replay a run from a known step:
         steps x gradient accumulation steps)."""
 
-    def __init__(
-        self,
-        config: Config,
-        *,
-        dp_world_size: int,
-        dp_rank: int,
-        max_context_length: int,
-        num_tokens_per_batch: int,
-        gradient_accumulation_steps: int | None = None,
-        **kwargs: Any,
-    ) -> None:
+    def __init__(self, config: Config, *, dp_world_size: int, dp_rank: int, max_context_length: int,
+                 num_tokens_per_batch: int, gradient_accumulation_steps: int | None = None, **kwargs: Any) -> None:
         import grain.python as grain
 
-        window_steps = resolve_window_steps(
-            config.window_steps, gradient_accumulation_steps
-        )
+        window_steps = resolve_window_steps(config.window_steps, gradient_accumulation_steps)
         self.window_steps = window_steps
         logger.info(
-            f"BalancedPackedSFTDataLoader: window_steps {window_steps} "
-            f"(configured {config.window_steps}, gradient accumulation steps "
-            f"{gradient_accumulation_steps})"
+            f"BalancedPackedSFTDataLoader: window_steps {window_steps} (configured {config.window_steps}, "
+            f"gradient accumulation steps {gradient_accumulation_steps})"
         )
+
         self.max_num_documents = config.max_num_documents
         context = DatasetBuildContext(
-            tokenizer=None,
-            max_context_length=max_context_length,
-            num_tokens_per_batch=num_tokens_per_batch,
-            read_options=grain.ReadOptions(),
-            max_num_documents=config.max_num_documents,
+            tokenizer=None, max_context_length=max_context_length, num_tokens_per_batch=num_tokens_per_batch,
+            read_options=grain.ReadOptions(), max_num_documents=config.max_num_documents,
         )
         self._collate = TextCollator(TextCollator.Config(), context=context)
         packer = dict(
-            dataset_path=config.dataset_path,
-            split=config.split,
-            seed=config.seed,
-            window_steps=window_steps,
-            world=dp_world_size,
-            rank=dp_rank,
-            context=context,
+            dataset_path=config.dataset_path, split=config.split, seed=config.seed, window_steps=window_steps,
+            world=dp_world_size, rank=dp_rank, context=context,
         )
         self._packer = packer
-        self._rows = (
-            config.skip_rows
-        )  # rows of the stream handed to the trainer (or skipped)
-        self._state: dict[
-            str, Any
-        ] | None = None  # the packer's state after the last row handed to the trainer
+        self._rows = config.skip_rows  # rows of the stream handed to the trainer (or skipped)
+        self._state: dict[str, Any] | None = None  # the packer's state after the last row handed to the trainer
         self._start(skip=config.skip_rows)
 
     def _start(self, *, skip: int = 0, state: dict[str, Any] | None = None) -> None:
         ctx = mp.get_context("spawn")
         self._queue = ctx.Queue(maxsize=12)
-        self._proc = ctx.Process(
-            target=_balanced_worker,
-            args=(self._packer, self._queue, skip, state),
-            daemon=True,
-        )
+        self._proc = ctx.Process(target=_balanced_worker, args=(self._packer, self._queue, skip, state), daemon=True)
         self._proc.start()
 
     def __iter__(self) -> Iterator[TrainerBatch]:
@@ -403,10 +335,7 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
     def state_dict(self) -> dict[str, Any]:
         # One JSON string: the checkpointer flattens nested values into keys, which must exist again when loading.
         # The state is the same on every rank (they all pack the same stream).
-        return {
-            "rows": self._rows,
-            "packer": json.dumps(self._state) if self._state else "",
-        }
+        return {"rows": self._rows, "packer": json.dumps(self._state) if self._state else ""}
 
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
         rows, state = state_dict.get("rows", 0), state_dict.get("packer") or None
