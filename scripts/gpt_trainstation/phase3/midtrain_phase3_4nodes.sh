@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Phase 3 on the Phase 2 cluster: 4 nodes x 7 MI355X = 28 GPUs, midtrain_phase3.sh on every node. HSDP with one
 # replica per node of a 7-way shard (shard groups stay inside a node: across nodes only GPUs of the same local rank
-# share an RDMA rail), one 128K row per GPU and micro-batch, so a step of 56 rows is 2 passes and the loader
-# balances each step's two passes (window 2). Checkpoints every 50 steps, latest 3 kept, written asynchronously.
+# share an RDMA rail), one 128K row per GPU and micro-batch, so a step of 56 rows is 2 micro-batches and the
+# loader balances each step's two micro-batches (window 2). Checkpoints every 50 steps, latest 3 kept, written
+# asynchronously.
 #
 # Usage, on every node, from a checkout on storage all nodes share:
 #   NODE_RANK=<0..3> MASTER_ADDR=<node 0's address> CKPT=<Phase 2 final step folder> DATA=<mix folder> \

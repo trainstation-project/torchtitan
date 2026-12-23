@@ -14,7 +14,7 @@
 #   NGPU, LOG_RANK     GPUs per node and the local rank that logs (defaults 8 and 0)
 #   NNODES             nodes (default 1, through run_train.sh); more than 1 runs torchrun on every node with
 #                      NODE_RANK, MASTER_ADDR and MASTER_PORT (default 29500), as midtrain_phase1.sh does
-#   WINDOW_STEPS       --dataloader.window_steps: passes balanced together. Unset: the loader's default, the
+#   WINDOW_STEPS       --dataloader.window_steps: micro-batches balanced together. Unset: the loader's default, the
 #                      micro-batches of one optimizer step, 56 rows / (NNODES x NGPU / CP) GPUs = 7 on one node of
 #                      8, 2 on 4 nodes of 7, so cost sorting only balances the GPUs inside a step
 #   TUNABLEOP_RESULTS  TunableOp GEMM results (default tunableop/results_mi355x_4x32k.csv: a 128K micro-batch has

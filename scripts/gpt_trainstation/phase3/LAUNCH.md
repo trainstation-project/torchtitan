@@ -80,6 +80,6 @@ It copies each step to `dump/keep/step-N` (41 GB each) once the save is complete
   script passes it.
 - Without `--checkpoint.no-last-save-model-only` the last save has no optimizer state; the 4-node script passes it.
 - `--training.steps` sets the LR schedule length; use the mix's value from the table above (`STEPS`; the launcher
-  defaults to 7002, which is not right for either mix).
+  refuses to start without it).
 - To stop a run, stop the launcher's torchrun on every node; do not edit launch scripts on shared disk while a
   run started from them is running (bash reads scripts as it goes).

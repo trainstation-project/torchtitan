@@ -5,11 +5,12 @@
 # command is midtrain_phase3_4nodes.sh (SFT data loader, window 2, checkpoints every 50 steps, keep 3).
 #   env: RUN (outputs in /mnt/shared/charlie/phase3/runs/$RUN), MASTER (node 0 host IP), PORT, CODE (checkout of
 #        the Phase 3 branch on shared storage), CKPT (Phase 2's final full step folder), DATA (mix folder),
-#        STEPS (default 7002), WANDB_ID (W&B on when set), WANDB_GROUP (default phase3), EXTRA (extra trainer args)
+#        STEPS (required: the mix's step count), WANDB_ID (W&B on when set), WANDB_GROUP (default phase3),
+#        EXTRA (extra trainer args)
 # The node rank is the holder pod's JOB_COMPLETION_INDEX. A relaunch with the same RUN resumes from the newest
 # checkpoint (model, AdamW, LR schedule, data loader).
 set -uo pipefail
-: "${RUN:?}" "${MASTER:?}" "${PORT:?}" "${CODE:?}" "${CKPT:?}" "${DATA:?}"
+: "${RUN:?}" "${MASTER:?}" "${PORT:?}" "${CODE:?}" "${CKPT:?}" "${DATA:?}" "${STEPS:?}"
 export NODE_RANK=${JOB_COMPLETION_INDEX:?not in a holder pod} MASTER_ADDR=$MASTER MASTER_PORT=$PORT
 OUT=/mnt/shared/charlie/phase3/runs/$RUN
 mkdir -p "$OUT/logs"
@@ -32,9 +33,9 @@ if [ -n "${WANDB_ID:-}" ]; then
   WANDB_ARGS=(--metrics.enable-wandb)
 fi
 read -r -a EXTRA_ARGS <<< "${EXTRA:-}"
-say "run=$RUN master=$MASTER:$PORT code=$CODE ckpt=$CKPT data=$DATA steps=${STEPS:-7002} wandb=${WANDB_ID:-off} extra=${EXTRA:-}"
+say "run=$RUN master=$MASTER:$PORT code=$CODE ckpt=$CKPT data=$DATA steps=$STEPS wandb=${WANDB_ID:-off} extra=${EXTRA:-}"
 bash "$CODE/scripts/gpt_trainstation/phase3/midtrain_phase3_4nodes.sh" --dump_folder "$OUT/dump" \
-  --training.steps "${STEPS:-7002}" "${WANDB_ARGS[@]}" "${EXTRA_ARGS[@]}"
+  --training.steps "$STEPS" "${WANDB_ARGS[@]}" "${EXTRA_ARGS[@]}"
 rc=$?
 say "exit $rc"; echo $rc > "$OUT/logs/node$NODE_RANK.rc"
 exit $rc

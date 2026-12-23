@@ -55,8 +55,8 @@ The filters of the mid-train data plan are unchanged from the 12/22 build, and t
 All agentic sets keep both solved and unsolved rollouts (`--outcomes all`). Every agentic set gets these four:
 
 - **Fewer than 2 assistant turns** (`--min-assistant-turns 2`): drops rollouts that crashed or stopped after one
-  reply. This drops nothing in this build. The 1,063 such rollouts (all in swe-rebench-v2.1) are also "broken" in
-  William's tags, so the tag drops remove them first.
+  reply. This drops nothing in this build. The 1,080 such rollouts (swe-rebench-v2.1 1,063, scale-swe 12,
+  mimo-code 3, openswe 2) are also dropped by the rules on William's tags, so the tag drops remove them first.
 - **Identity claims** (`--drop-identity`): drops a rollout whose assistant says it is Qwen or Tongyi ("I am Qwen",
   "my name is Qwen", "Qwen, an AI assistant created by Alibaba"). The rule is first person only, so a task that
   mentions Qwen in its files stays. A scan of all raw traces found 4 real claims and 1 false match (calibforge, a
@@ -72,6 +72,9 @@ All agentic sets keep both solved and unsolved rollouts (`--outcomes all`). Ever
   turn and the row may land on the other side of the train/eval split from its sibling rollouts of the same task.
   40 raw rollouts have a rejected first turn: scale-swe 1, v2.1 3, openswe 4, extra-py 1, tmax 2, calibforge 24,
   termigen 1, terminaltraj 1, terminal-lego 3.
+  Known slip of this build: in the six SWE sets the harness does not store the rejected reply, so the turn masked
+  there is the valid turn before the notice (429 turns, about 341k loss tokens, about 0.01 percent of the SWE loss
+  tokens).
 - **Existing tokenizer rules** (`scripts/data/prepare_qwen4_sft.py`):
   - drop rows longer than 131,072 tokens;
   - drop rows with no reasoning in any turn;
