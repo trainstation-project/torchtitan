@@ -237,7 +237,7 @@ def _balanced_worker(kwargs: dict, queue, skip: int = 0, state: dict | None = No
 
 
 def resolve_window_steps(window_steps: int, num_microbatches_per_optimizer_step: int | None) -> int:
-    """The passes BalancedPackedSFTDataLoader packs together: ``window_steps`` when positive, else (0) the
+    """The global micro-batches BalancedPackedSFTDataLoader packs together: ``window_steps`` when positive, else (0) the
     micro-batches of one optimizer step."""
     if window_steps < 0:
         raise ValueError(f"dataloader.window_steps must be >= 0, got {window_steps}")
@@ -275,7 +275,7 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
         seed: int = 42
 
         window_steps: int = 0
-        """Passes packed and balanced together (one pass = one micro-batch on every rank). 0 (the default) means
+        """Global micro-batches (one micro-batch on every rank) packed and balanced together. 0 (the default) means
         the micro-batches of one optimizer step (gradient accumulation steps x PP micro-batches), so cost sorting only
         balances the GPUs within a step: 7 on 8 GPUs and 2 on 28 GPUs at 56 rows of 128K per step, 1 when every
         GPU runs one micro-batch per step. A positive value overrides it. Rows are sorted by cost only inside a
