@@ -4,6 +4,7 @@
 
 import collections
 import json
+from dataclasses import asdict
 from types import SimpleNamespace
 
 import grain.python as grain
@@ -16,6 +17,7 @@ from torchtitan.components.checkpointer.base import BaseCheckpointManager
 from torchtitan.components.data.pretokenized import (
     _BalancedPacker,
     BalancedPackedSFTDataLoader,
+    WindowStart,
 )
 from torchtitan.components.data.types import DatasetBuildContext
 
@@ -56,11 +58,16 @@ def _ids(row) -> list[int]:
     return [int(doc.input_ids[0]) for doc in row]
 
 
+def _saved(window_start: WindowStart) -> WindowStart:
+    """``window_start`` after a round trip through the checkpoint's JSON."""
+    return WindowStart(**json.loads(json.dumps(asdict(window_start))))
+
+
 def _steps(packers, num_steps: int, microbatches: int, state=None):
     """Documents of each optimizer step over all ranks (a sorted list of ids)."""
     for p in packers:
         if state is not None:
-            p.restore(json.loads(json.dumps(state)))
+            p.restore(_saved(state))
     steps = []
     for _ in range(num_steps):
         docs = []
@@ -77,8 +84,8 @@ def _boundary(path, *, world: int, window_steps: int, windows: int):
     for k in range(1, windows * window_steps + 1):
         p.next()
         # A position only after the last row of a window.
-        assert (p.state() is None) == (k % window_steps != 0)
-    return p.state()
+        assert (p.next_window_start() is None) == (k % window_steps != 0)
+    return p.next_window_start()
 
 
 @pytest.mark.parametrize("world,window_steps", [(2, 3), (3, 1)])
@@ -91,7 +98,7 @@ def test_restore_at_a_boundary_continues_the_same_rows(
         ref = _packer(tmp_path, rank=rank, world=world, window_steps=window_steps)
         rows = [_ids(ref.next()) for _ in range(5 * window_steps)]
         resumed = _packer(tmp_path, rank=rank, world=world, window_steps=window_steps)
-        resumed.restore(json.loads(json.dumps(state)))
+        resumed.restore(_saved(state))
         assert [_ids(resumed.next()) for _ in range(3 * window_steps)] == rows[
             2 * window_steps :
         ]
@@ -132,11 +139,11 @@ def test_a_different_window_size_neither_skips_nor_repeats(tmp_path) -> None:
     for p in others:
         for _ in range(2 * 7):
             trained.update(_ids(p.next()))
-    state = before.state()
+    state = before.next_window_start()
     # Restore into 2 ranks x window 5 (10 rows per window instead of 28).
     after = [_packer(tmp_path, rank=r, world=2, window_steps=5) for r in range(2)]
     for p in after:
-        p.restore(json.loads(json.dumps(state)))
+        p.restore(_saved(state))
         for _ in range(4 * 5):
             trained.update(_ids(p.next()))
     p = after[0]
@@ -179,14 +186,15 @@ def test_loader_state_at_and_inside_a_window(tmp_path) -> None:
     _write_rows(tmp_path, 300)
     loader = _loader(tmp_path)
     try:
-        assert loader.window_steps == 3 and loader.checkpoint_steps == 1
-        assert json.loads(loader.state_dict()["packer"])["kind"] == "fresh"
+        assert loader.window_steps == 3 and loader.resumable_interval == 1
+        fresh = json.loads(loader.state_dict()["packer"])["window_start"]
+        assert fresh == {"window": 0, "index": 0, "pending": []}
         _take(loader, 3)
         boundary = loader.state_dict()
-        assert json.loads(boundary["packer"])["kind"] == "boundary"
+        assert json.loads(boundary["packer"])["window_start"]["window"] == 1
         expected = _take(loader, 4)
         inside = loader.state_dict()
-        assert json.loads(inside["packer"])["kind"] == "incomplete"
+        assert json.loads(inside["packer"])["window_start"] is None
     finally:
         loader.close()
 
@@ -217,12 +225,14 @@ def test_loader_rejects_other_streams(tmp_path) -> None:
     wide = _loader(tmp_path, window_steps=32)
     try:
         # 32 rows per window, 3 per optimizer step: a boundary every 32 steps.
-        assert wide.checkpoint_steps == 32
+        assert wide.resumable_interval == 32
     finally:
         wide.close()
 
 
-def _check(every: int, *, interval: int, loaded: int = 0, total: int = 1000, **kw):
+def _check(
+    resumable_interval: int, *, interval: int, loaded: int = 0, total: int = 1000, **kw
+):
     manager = SimpleNamespace(
         enable=kw.get("enable", True),
         load_only=kw.get("load_only", False),
@@ -230,7 +240,10 @@ def _check(every: int, *, interval: int, loaded: int = 0, total: int = 1000, **k
         enable_first_step_checkpoint=kw.get("first", False),
     )
     BaseCheckpointManager.check_save_steps(
-        manager, loaded_step=loaded, total_steps=total, every=every
+        manager,
+        loaded_step=loaded,
+        total_steps=total,
+        resumable_interval=resumable_interval,
     )
 
 

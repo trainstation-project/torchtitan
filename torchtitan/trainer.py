@@ -1096,7 +1096,7 @@ class Trainer(torch.distributed.checkpoint.stateful.Stateful, Configurable):
         self.checkpointer.check_save_steps(
             loaded_step=self.step,
             total_steps=config.training.steps,
-            every=self.dataloader.checkpoint_steps,
+            resumable_interval=self.dataloader.resumable_interval,
         )
 
         # Capture loaded step for relative_step calculation.
