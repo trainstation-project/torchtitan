@@ -1,8 +1,4 @@
-# Copyright (c) Meta Platforms, Inc. and affiliates.
-# All rights reserved.
-#
-# This source code is licensed under the BSD-style license found in the
-# LICENSE file in the root directory of this source tree.
+# Copyright (c) 2026, trainstation team
 
 """Convert the Phase 3.1 single-turn reasoning datasets to chat rows for scripts/data/prepare_qwen4_sft.py.
 
