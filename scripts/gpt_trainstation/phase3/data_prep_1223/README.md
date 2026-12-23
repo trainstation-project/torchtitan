@@ -30,7 +30,9 @@ Defaults are in `common.sh`. Outputs go to `$P3/raw-1223`, `$P3/conv-1223` and `
 The mix has one pass of the single-turn sets and two copies of each agentic set, in 26,754,716,065 tokens. That is
 3,645 steps of 7,340,032 tokens. Training does 2 passes, so `--training.steps 7290`.
 
-Eval rows (0.2% of task prompts, split per set) sit in each set's `eval/` and are not read by the training loader.
+Eval rows sit in each set's `eval/` and are not read by the training loader. The split is per set and by task
+prompt: 0.2% of prompts for the single-turn sets (`prepare_qwen4_sft.py --eval-fraction 0.002`), 1% for the agentic
+sets (`tokenize_traces.py`'s default).
 
 ## Single-turn sets
 
@@ -62,7 +64,12 @@ All agentic sets keep both solved and unsolved rollouts (`--outcomes all`). Ever
   "Tool call error:" or "Not executed:". Such a turn stays in the context, but its tokens get no loss, as the
   trainstation-project trace cards ask. Each assistant turn is one run of ones in `loss_mask`. A row where the
   number of runs and turns differ raises a ValueError (CPU tests:
-  `tests/unit_tests/cpu/components/data/test_tokenize_traces.py`).
+  `tests/unit_tests/cpu/components/data/test_tokenize_traces.py`). A rollout whose every assistant turn was
+  rejected would have nothing to train on and is dropped; there are none in these sets. The split groups rows by
+  their prompt up to the first loss token, so when the first assistant turn is masked, that key moves past the
+  turn and the row may land on the other side of the train/eval split from its sibling rollouts of the same task.
+  40 raw rollouts have a rejected first turn: scale-swe 1, v2.1 3, openswe 4, extra-py 1, tmax 2, calibforge 24,
+  termigen 1, terminaltraj 1, terminal-lego 3.
 - **Existing tokenizer rules** (`scripts/data/prepare_qwen4_sft.py`):
   - drop rows longer than 131,072 tokens;
   - drop rows with no reasoning in any turn;
@@ -135,9 +142,8 @@ Compared with the 12/22-12/23 launch mix (`tok/mix-p3-1222-clean-rts-good-iflast
   - goldeval 6,727 -> 5,598
   - extra-py 6,243 -> 5,172
   - mimo 5,779 -> 5,513
-- the terminal sets keep their rows. They differ by at most 3 because the train/eval split groups rows by their
-  prompt up to the first loss token, and masking a first turn moves that point. Masking lowers their supervised
-  tokens, most in calibforge (249.9M -> 237.6M).
+- the terminal sets keep their rows. They differ by at most 3 because of the moved split key of the rows with a
+  rejected first turn (above). Masking lowers their supervised tokens, most in calibforge (249.9M -> 237.6M).
 - all single-turn sets and both RTS sets are byte-identical to the 12/22 build, compared file by file.
 
 ## The terminal sets (Alex)

@@ -20,7 +20,7 @@ solved or not. ``--outcomes solved`` keeps ``reward == 1.0`` and, where the row 
 - ``--mask-rejected-turns``: keeps the assistant turns the harness rejected (the next user or tool message starts
   with one of ``REJECTED``; none of their tool calls ran) in the context but takes them out of the loss, as the
   trainstation-project trace cards ask. Each assistant turn is one run of ones in ``loss_mask``; a row where the
-  runs and the turns do not match raises.
+  runs and the turns do not match raises. A rollout whose every assistant turn was rejected is dropped.
 """
 
 from __future__ import annotations
@@ -187,6 +187,10 @@ def tokenize_records(records, tokenizer, args, drop_ids=frozenset()):
             mask = mask_turns(
                 loss_mask, turns, sum(m.get("role") == "assistant" for m in messages)
             )
+            # Nothing to train on, and write_splits needs a loss token.
+            if not any(mask):
+                counts["skipped: every assistant turn rejected"] += 1
+                continue
             counts["rejected turns masked"] += len(turns)
             counts["loss tokens masked"] += sum(loss_mask) - sum(mask)
             loss_mask = mask

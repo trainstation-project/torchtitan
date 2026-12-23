@@ -34,7 +34,9 @@ def _call(i, command="ls"):
     ]
 
 
-def _rollout(trial="t0", reject_second=False, identity=False, turns=3):
+def _rollout(
+    trial="t0", reject_second=False, identity=False, turns=3, reject_all=False
+):
     messages = [
         {"role": "system", "content": "You are an agent."},
         {"role": "user", "content": "Do the task."},
@@ -51,7 +53,7 @@ def _rollout(trial="t0", reject_second=False, identity=False, turns=3):
         )
         out = (
             "Tool call error:\n\n<error>\nNo tool calls found"
-            if reject_second and i == 1
+            if reject_all or (reject_second and i == 1)
             else '{"returncode": 0}'
         )
         messages.append({"role": "tool", "tool_call_id": f"c{i}", "content": out})
@@ -103,6 +105,17 @@ def test_masking_zeroes_only_the_rejected_turn():
         [_rollout()], _ByteTokenizer(), _args(mask_rejected_turns=True)
     )
     assert _runs(rows[0][1]) == 3 and "rejected turns masked" not in counts
+
+
+def test_every_turn_rejected_is_dropped():
+    rows, counts = tt.tokenize_records(
+        [_rollout("a", reject_all=True), _rollout("b")],
+        _ByteTokenizer(),
+        _args(mask_rejected_turns=True),
+    )
+    assert len(rows) == 1 and _runs(rows[0][1]) == 3
+    assert counts["skipped: every assistant turn rejected"] == 1
+    assert "rejected turns masked" not in counts
 
 
 def test_row_filters():
