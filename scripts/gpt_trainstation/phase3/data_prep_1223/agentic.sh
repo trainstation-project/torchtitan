@@ -3,10 +3,12 @@
 #   bash agentic.sh [name ...]           (default: every agentic row)
 # Every set: all outcomes kept (solved or not), rows up to 131,072 tokens, --min-assistant-turns 2, --drop-identity,
 # --mask-rejected-turns, effort high, 1% eval split by task prompt. "verifier" rows add --drop-verifier-access;
-# "tags=<source>" rows add the swe_tag_drops.py list of that source. UPSTREAM_FETCH=keep (default drop) keeps the
-# rollouts with William's upstream_fetch tag and writes those sets to $TOK/<name>-keepupstream instead.
+# "tags=<source>" rows add the swe_tag_drops.py list of that source. By default (UPSTREAM_FETCH=keep, Charlie 12/23)
+# the rollouts with William's upstream_fetch tag stay and the tagged sets go to $TOK/<name>-keepupstream;
+# UPSTREAM_FETCH=drop also drops them and writes the tagged sets to $TOK/<name>. The other sets go to $TOK/<name>
+# in both modes (they do not depend on it).
 . "$(dirname "$0")/common.sh"
-UPSTREAM_FETCH=${UPSTREAM_FETCH:-drop}
+UPSTREAM_FETCH=${UPSTREAM_FETCH:-keep}
 DROPS=$TOK/swe-tag-drops
 if [ ! -d "$DROPS" ]; then
     "$PY" "$HERE/swe_tag_drops.py" "$RAW/qwen4-35b-a3b-miniswe-traces-tags/index.parquet" "$DROPS"
@@ -22,8 +24,6 @@ sets agentic | while IFS=$'\t' read -r name kind copies repo revision raw files 
         else
             args+=(--drop-ids "$DROPS/$source-upstream.txt")
         fi
-    elif [ "$UPSTREAM_FETCH" = keep ]; then
-        continue  # only the tagged SWE sets differ
     fi
     echo "== $name -> $out"
     # shellcheck disable=SC2086

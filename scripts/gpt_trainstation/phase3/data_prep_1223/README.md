@@ -1,13 +1,13 @@
 # data_prep_1223: the Phase 3 launch mix
 
-These scripts build the data folder the Phase 3 launch reads (`$TOK/mix-p3-1223/train/*.parquet`), from Hugging Face
-sources at pinned revisions. `sets.tsv` lists every set: its source, revision, filters and copies per pass.
+These scripts build the data folder the Phase 3 launch reads (`$TOK/mix-p3-1223-keepupstream/train/*.parquet`),
+from Hugging Face sources at pinned revisions. `sets.tsv` lists every set: its source, revision, filters and copies per pass.
 
 ```
 cd /mnt/shared/charlie/phase3/<checkout>/scripts/gpt_trainstation/phase3/data_prep_1223
-bash build_all.sh                    # download.sh, single_turn.sh, agentic.sh, mix.sh
-UPSTREAM_FETCH=keep bash agentic.sh  # optional: the SWE sets without the upstream_fetch drop (see below)
-UPSTREAM_FETCH=keep bash mix.sh      # -> $TOK/mix-p3-1223-keepupstream
+bash build_all.sh                    # download.sh, single_turn.sh, agentic.sh, mix.sh -> $TOK/mix-p3-1223-keepupstream
+UPSTREAM_FETCH=drop bash agentic.sh  # optional: also drop the upstream_fetch rollouts (see below)
+UPSTREAM_FETCH=drop bash mix.sh      # -> $TOK/mix-p3-1223
 ```
 
 Defaults are in `common.sh`. Outputs go to `$P3/raw-1223`, `$P3/conv-1223` and `$P3/tok-1223`, where `P3` is
@@ -22,13 +22,15 @@ Defaults are in `common.sh`. Outputs go to `$P3/raw-1223`, `$P3/conv-1223` and `
 | `if_sft_v2_from_granite.py` | decodes if-sft-v2's Granite-tokenized rows back to chat messages |
 | `swe_tag_drops.py` | builds the per-source drop lists from William's tags |
 | `agentic.sh` | the 14 agentic sets: `../tokenize_traces.py` with the filters below |
-| `mix.sh` | links the sets into `$TOK/mix-p3-1223` (`../make_mix.py`), prints tokens per pass and steps |
+| `mix.sh` | links the sets into `$TOK/mix-p3-1223-keepupstream` (`../make_mix.py`), prints tokens per pass and steps |
 | `build_all.sh` | runs all of the above |
 
 ## The mix
 
-The mix has one pass of the single-turn sets and two copies of each agentic set, in 26,754,716,065 tokens. That is
-3,645 steps of 7,340,032 tokens. Training does 2 passes, so `--training.steps 7290`.
+The launch mix is `mix-p3-1223-keepupstream` (Charlie, 12/23: keep the upstream_fetch rollouts, see below). It has
+one pass of the single-turn sets and two copies of each agentic set, in 28,531,444,665 tokens. That is 3,887 steps
+of 7,340,032 tokens. Training does 2 passes, so `--training.steps 7774`. The name is the build's: the folder was
+built before the choice and is used as is.
 
 Eval rows sit in each set's `eval/` and are not read by the training loader. The split is per set and by task
 prompt: 0.2% of prompts for the single-turn sets (`prepare_qwen4_sft.py --eval-fraction 0.002`), 1% for the agentic
@@ -93,12 +95,15 @@ Two more filters apply to some sets only:
   - `broken`: a harness exception, or an exit status other than Submitted;
   - `verified_13gram`: the task shares a 13-word span with a SWE-bench Verified problem, so it leaks the eval;
   - `marker`: chat-template control strings in the text or in a command;
-  - `upstream_fetch`: the agent tries to fetch the task's upstream repository, which may contain the fix. This
-    rule is pending Charlie (see below).
+
+  The tags also mark `upstream_fetch`: "a command that downloads the task repository from GitHub (the rule our
+  earlier SFT prep dropped rows for)". The card says the agent phase was offline, so these fetches failed. We keep
+  these rollouts (Charlie, 12/23). `UPSTREAM_FETCH=drop` drops them too and builds `mix-p3-1223` (26.75B tokens per
+  pass, `--training.steps 7290`).
 
 Per source, the tag rules hit:
 
-| source | rollouts | broken | verified_13gram | marker | upstream_fetch | drop without upstream_fetch | drop with it |
+| source | rollouts | broken | verified_13gram | marker | upstream_fetch | drop (launch) | drop with upstream_fetch |
 |---|---|---|---|---|---|---|---|
 | scale-swe | 62,608 | 136 | 84 | 7 | 3,349 | 227 | 3,554 |
 | v2.1 | 79,852 | 1,188 | 1,956 | 8 | 8,222 | 3,115 | 11,209 |
@@ -111,17 +116,16 @@ A rollout can carry more than one tag, so the rule counts add up to more than th
 
 ## Agentic sets: counts
 
-These are the counts of the default mix (`mix-p3-1223`, with the upstream_fetch drop). "Other drops" are the
-existing tokenizer rules: too long, no reasoning, control strings. Tokens are those of the train split; each set
-has 2 copies per pass.
+These are the counts of the launch mix (`mix-p3-1223-keepupstream`). "Other drops" are the existing tokenizer
+rules: too long, no reasoning, control strings. Tokens are those of the train split; each set has 2 copies per pass.
 
 | set | rollouts in | tag drops | verifier access | identity | other drops | rows out (train + eval) | tokens | supervised tokens | masked turns | masked loss tokens |
 |---|---|---|---|---|---|---|---|---|---|---|
-| swe-scale-swe | 62,608 | 3,554 | 191 | 0 | 267 | 58,596 | 1,245,965,122 | 593,993,495 | 31 | 19,911 |
-| swe-rebench-v2.1 | 79,852 | 11,209 | 311 | 1 | 242 | 68,089 | 1,618,788,636 | 784,149,150 | 143 | 88,914 |
-| swe-openswe | 58,947 | 10,968 | 448 | 1 | 198 | 47,332 | 1,358,401,937 | 657,242,325 | 125 | 79,090 |
-| swe-openswe-goldeval | 6,904 | 1,192 | 33 | 0 | 22 | 5,657 | 131,221,935 | 60,486,176 | 10 | 9,626 |
-| swe-v2-extra-py | 6,588 | 1,186 | 135 | 0 | 40 | 5,227 | 183,867,845 | 97,833,450 | 31 | 25,691 |
+| swe-scale-swe | 62,608 | 227 | 260 | 0 | 369 | 61,752 | 1,379,273,938 | 665,246,043 | 34 | 24,001 |
+| swe-rebench-v2.1 | 79,852 | 3,115 | 529 | 1 | 373 | 75,834 | 1,942,342,407 | 960,259,337 | 173 | 137,505 |
+| swe-openswe | 58,947 | 2,027 | 672 | 1 | 272 | 55,975 | 1,719,005,818 | 841,508,849 | 161 | 110,695 |
+| swe-openswe-goldeval | 6,904 | 258 | 59 | 0 | 34 | 6,553 | 164,803,265 | 77,230,209 | 10 | 9,626 |
+| swe-v2-extra-py | 6,588 | 308 | 210 | 0 | 52 | 6,018 | 221,184,347 | 118,493,071 | 33 | 28,322 |
 | swe-mimo-code | 5,888 | 278 | 33 | 0 | 8 | 5,569 | 179,095,242 | 87,931,071 | 18 | 30,554 |
 | term-tmax | 50,167 | - | - | 0 | 33 | 50,134 | 557,623,319 | 303,172,324 | 472 | 2,876,674 |
 | term-calibforge | 18,626 | - | - | 0 | 41 | 18,585 | 448,056,364 | 237,566,033 | 1,706 | 12,236,195 |
@@ -132,15 +136,20 @@ has 2 copies per pass.
 | rts-resolved | 17,019 | - | 1,643 | 0 | 83 | 15,293 | 275,783,364 | 157,950,101 | 0 | 0 |
 | rts-good | 49,908 | - | 4,017 | 0 | 356 | 45,535 | 1,164,214,000 | 702,540,052 | 0 | 0 |
 
+With `UPSTREAM_FETCH=drop` the SWE rows are (rollouts in, tag drops, verifier access, identity, other, rows out):
+scale-swe 62,608, 3,554, 191, 0, 267, 58,596; v2.1 79,852, 11,209, 311, 1, 242, 68,089; openswe 58,947, 10,968,
+448, 1, 198, 47,332; goldeval 6,904, 1,192, 33, 0, 22, 5,657; extra-py 6,588, 1,186, 135, 0, 40, 5,227; mimo-code
+unchanged. The other sets are the same in both modes.
+
 Compared with the 12/22-12/23 launch mix (`tok/mix-p3-1222-clean-rts-good-iflast-tb1223`, 28.84B tokens per pass,
 7,860 steps):
 
 - the SWE sets lose the tag drops. Train rows, old -> new:
-  - scale-swe 61,290 -> 58,009
-  - v2.1 77,056 -> 67,407
-  - openswe 57,248 -> 46,859
-  - goldeval 6,727 -> 5,598
-  - extra-py 6,243 -> 5,172
+  - scale-swe 61,290 -> 61,133
+  - v2.1 77,056 -> 75,074
+  - openswe 57,248 -> 55,414
+  - goldeval 6,727 -> 6,485
+  - extra-py 6,243 -> 5,958
   - mimo 5,779 -> 5,513
 - the terminal sets keep their rows. They differ by at most 3 because of the moved split key of the rows with a
   rejected first turn (above). Masking lowers their supervised tokens, most in calibforge (249.9M -> 237.6M).
@@ -176,6 +185,7 @@ RTS has no harness-rejection messages, so masking changes nothing there.
 - **Turns with empty reasoning.** A rollout with no reasoning in any turn is dropped. Single turns without reasoning
   stay, because the agent often runs a quick command without thinking first.
 - **Verifier access on the terminal sets.** Alex's rounds cover it (see above).
-- **upstream_fetch: open.** Charlie decides. `mix-p3-1223` drops these rollouts. `mix-p3-1223-keepupstream` keeps
-  them: 28,531,444,665 tokens per pass, 3,887 steps, `--training.steps 7774`. It has the same sets with these SWE
-  train rows: scale-swe 61,133, v2.1 75,074, openswe 55,414, goldeval 6,485, extra-py 5,958, mimo 5,513.
+- **William's `upstream_fetch` tag** (Charlie, 12/23: keep for now). The card says these fetches ran offline and failed.
+  The tag marks 5-16% of the rollouts of five SWE sets (scale-swe 5.3%, v2.1 10.3%, openswe 15.6%, goldeval 13.9%,
+  extra-py 13.8%). `UPSTREAM_FETCH=drop` builds that variant (`mix-p3-1223`, 7,290
+  steps).
