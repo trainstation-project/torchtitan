@@ -1,6 +1,6 @@
 #!/bin/bash
 # Copy chosen checkpoints out of a run's rotating checkpoint folder (keep-latest-k deletes them later).
-#   keep_checkpoints.sh <dump folder> <step> [<step> ...]      e.g. ... runs/<run>/dump 1950 3850 5800
+#   keep_checkpoints.sh <dump folder> <step> [<step> ...]      e.g. ... runs/<run>/dump 1950 3900 5900
 # Polls every 2 minutes; a step is copied once its .metadata exists (DCP writes it last) and the folder has
 # stopped growing, into <dump folder>/keep/step-N. Exits when every step is copied.
 DUMP=$1; shift

@@ -84,7 +84,7 @@ matches).
 | `mix-p3-1222-clean-rts` | 26.06B | 7,102 |
 | `mix-p3-1222-clean-rts-good` | 28.39B | 7,736 |
 | `mix-p3-1222-rts-good` | 28.91B | 7,878 |
-| `mix-p3-1222-clean-rts-good-iflast` (the launch mix) | 28.39B | 7,736 |
+| `mix-p3-1222-clean-rts-good-iflast` | 28.39B | 7,736 |
 | `mix-p3-1222-rts-good-iflast` | 28.91B | 7,878 |
 
 ## if_sft_v2: loss on the last assistant turn only (`last_turn_loss.py`, `node/if_last_turn_1222.sh`)
@@ -117,7 +117,7 @@ none is over 131,072 tokens (longest 109,798).
 | RTS likely good, filtered (4,017 verifier-access and 356 control-token rows dropped) | 45,079 | 1.164B |
 | RTS likely good, unfiltered | 49,024 | 1.292B |
 
-With the likely-good part at 2 passes (1 copy) instead of 4, the launch mix would be 27.23B a pass,
+With the likely-good part at 2 passes (1 copy) instead of 4, `mix-p3-1222-clean-rts-good` would be 27.23B a pass,
 7,419 steps (not built).
 
 Pass the steps with `--training.steps` when using a mix other than `mix-p3-1222`. Every mix has an eval split
@@ -141,5 +141,10 @@ control strings; 2 terminal-lego turns are empty and a few tool calls are malfor
 
 | mix | one pass | steps (2 passes) |
 |---|---|---|
-| `mix-p3-1222-clean-rts-good-iflast-tb1223` (launch mix plus the two sets at 2 copies) | 28.84B | 7,860 |
+| `mix-p3-1222-clean-rts-good-iflast-tb1223` (**the launch mix**, Charlie 12/23: `-iflast` plus the two sets at 2 copies) | 28.84B | 7,860 |
 | `mix-p3-1222-rts-good-iflast-tb1223` (without the verifier-access filter) | 29.36B | 8,002 |
+
+The launch mix has exactly the files of `mix-p3-1222-clean-rts-good-iflast` plus 4 train links (2 copies of each
+new set) and 2 eval links. One pass is 28.84B tokens: single-turn 10.70B (1 copy) and agentic 18.15B (9.07B unique,
+2 copies); two passes train 57.69B tokens in 7,860 steps (pass 1 ends at step 3,930). Pass `STEPS=7860`: the
+launcher defaults to 7002.

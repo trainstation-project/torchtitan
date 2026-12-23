@@ -1,7 +1,7 @@
 #!/bin/bash
 # 12/23: the two 12/22 -iflast mixes plus the new TB2.1 terminal sets (tokenize_tb_1223.sh: terminaltraj, and
 # terminal-lego as uploaded at revision 29e0bf3d, about half of it), 2 copies per pass like the other terminal sets:
-# mix-p3-1222-clean-rts-good-iflast-tb1223 (launch mix plus these) and mix-p3-1222-rts-good-iflast-tb1223 (its twin
+# mix-p3-1222-clean-rts-good-iflast-tb1223 (the launch mix: the -iflast launch mix plus these) and mix-p3-1222-rts-good-iflast-tb1223 (its twin
 # without the verifier-access filter). The terminal sets are unfiltered in both, as in the 12/22 mixes.
 . /mnt/shared/charlie/phase3/env.sh
 cd $P3/tok

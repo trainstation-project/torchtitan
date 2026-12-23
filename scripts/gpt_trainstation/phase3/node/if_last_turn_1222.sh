@@ -1,7 +1,7 @@
 #!/bin/bash
 # 12/23 (Charlie approved): if_sft_v2 with the loss on the last assistant turn of each row only, as Shubham trained
 # it (last_turn_loss.py), then the two 12/22 launch mixes again with it in place of if_sft_v2:
-# mix-p3-1222-clean-rts-good-iflast (the launch mix) and mix-p3-1222-rts-good-iflast (without the verifier-access
+# mix-p3-1222-clean-rts-good-iflast (the launch mix until 12/23, see make_mix_tb_1223.sh) and mix-p3-1222-rts-good-iflast (without the verifier-access
 # filter). Same rows and tokens as the mixes without -iflast, so the same steps; tok/if_sft_v2 stays as it was.
 . /mnt/shared/charlie/phase3/env.sh
 T=$P3/tok
