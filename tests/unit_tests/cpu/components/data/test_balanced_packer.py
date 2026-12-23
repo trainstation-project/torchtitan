@@ -166,12 +166,12 @@ def test_rows_fit_in_the_context(tmp_path) -> None:
             assert sum(len(doc.input_ids) for doc in row) <= CAP
 
 
-def _loader(path, **config):
+def _loader(path, max_context_length: int = CAP, **config):
     return BalancedPackedSFTDataLoader(
         BalancedPackedSFTDataLoader.Config(dataset_path=str(path), **config),
         dp_world_size=2,
         dp_rank=0,
-        max_context_length=CAP,
+        max_context_length=max_context_length,
         num_tokens_per_batch=CAP,
         num_microbatches_per_optimizer_step=3,
     )
@@ -222,6 +222,12 @@ def test_loader_rejects_other_streams(tmp_path) -> None:
             other.load_state_dict(state)
     finally:
         other.close()
+    shorter = _loader(tmp_path, max_context_length=CAP // 2)
+    try:
+        with pytest.raises(ValueError, match="max_context_length"):
+            shorter.load_state_dict(state)
+    finally:
+        shorter.close()
     wide = _loader(tmp_path, window_steps=32)
     try:
         # 32 rows per window, 3 per optimizer step: a boundary every 32 steps.
