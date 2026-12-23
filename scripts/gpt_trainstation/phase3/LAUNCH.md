@@ -49,7 +49,7 @@ full (`--checkpoint.no-last-save-model-only`).
 
 Run the same command again with the same `RUN`: the run resumes from its newest complete checkpoint, data loader
 included: the loader saves the stream position after the step it checkpointed (with the default window every step
-ends a packing window), and goes on from there. Do not pass a new seed or `skip_rows`. If a checkpoint is
+ends a packing window), and goes on from there. Do not pass a new seed. If a checkpoint is
 incomplete (no `.metadata`), delete that step folder first.
 
 The saved position does not depend on the GPU count, so the run can also resume on another number of GPUs that
