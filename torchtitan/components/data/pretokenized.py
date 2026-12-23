@@ -25,7 +25,7 @@ import os
 import queue
 import traceback
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Annotated, Any
 
 import numpy as np
@@ -136,6 +136,20 @@ def pretokenized_sft_dataset(dataset_path: str, *, split: str) -> SingleDatasetC
     )
 
 
+@dataclass(frozen=True)
+class WindowStart:
+    """Where a packing window of BalancedPackedSFTDataLoader starts in the shuffled stream.
+
+    ``window`` is the number of the window, ``index`` the next stream index to read, and ``pending`` the stream
+    indices of the documents left over from the window before. It is the same on every rank and does not depend on
+    the number of ranks or the window size, so a run can resume from it on any of them.
+    """
+
+    window: int
+    index: int
+    pending: list[int]
+
+
 class _BalancedPacker:
     """The packing of BalancedPackedSFTDataLoader, in its worker process (numpy only)."""
 
@@ -159,20 +173,23 @@ class _BalancedPacker:
         self.steps: list[list[Any]] = []
 
     def _read(self) -> tuple[int, Any]:
+        """The next document of the stream that was not filtered out, with its stream index."""
         while True:
-            i, self.index = self.index, self.index + 1
-            doc = self.dataset[i]
+            index = self.index
+            self.index += 1
+            doc = self.dataset[index]
             if doc is not None:
-                return i, doc
+                return index, doc
 
     def pack_window(self) -> None:
         cap, world, g = self.cap, self.world, self.g
         entries = self.pending
-        total = sum(len(d.input_ids) for _, d in entries)
+        total = sum(len(doc.input_ids) for _, doc in entries)
         while total < world * g * cap:
-            entries.append(self._read())
-            total += len(entries[-1][1].input_ids)
-        docs = [d for _, d in entries]
+            index, doc = self._read()
+            entries.append((index, doc))
+            total += len(doc.input_ids)
+        docs = [doc for _, doc in entries]
         # First-fit decreasing into rows (ties broken by stream order: deterministic on every rank).
         rows: list[list[int]] = []
         free: list[int] = []
@@ -206,30 +223,31 @@ class _BalancedPacker:
             self.pack_window()
         return self.steps.pop(0)
 
-    def state(self) -> dict[str, Any] | None:
-        """Where the stream is after the last row handed out, or None inside a window.
-
-        At a window boundary the position is global (the next window, the next stream index and the documents left
-        over for it), so it resumes with any number of ranks and any window size. Inside a window it is not saved.
-        """
+    def next_window_start(self) -> WindowStart | None:
+        """Where the next window starts, or None while rows of the current window are still to be handed out."""
         if self.steps:
             return None
-        return {"window": self.window, "index": self.index, "pending": [i for i, _ in self.pending]}
+        return WindowStart(
+            window=self.window,
+            index=self.index,
+            pending=[index for index, _ in self.pending],
+        )
 
-    def restore(self, state: dict[str, Any]) -> None:
-        self.window, self.index = state["window"], state["index"]
-        self.pending = [(i, self.dataset[i]) for i in state["pending"]]
+    def restore(self, window_start: WindowStart) -> None:
+        self.window = window_start.window
+        self.index = window_start.index
+        self.pending = [(index, self.dataset[index]) for index in window_start.pending]
         self.steps = []
 
 
-def _balanced_worker(kwargs: dict, queue, state: dict | None = None) -> None:
+def _balanced_worker(kwargs: dict, queue, window_start: WindowStart | None = None) -> None:
     try:
         packer = _BalancedPacker(**kwargs)
-        if state is not None:  # a resumed run: go on from the window boundary it stopped at
-            packer.restore(state)
+        if window_start is not None:  # a resumed run: go on from the window boundary it stopped at
+            packer.restore(window_start)
         while True:
             row = packer.next()
-            queue.put((row, packer.state()))
+            queue.put((row, packer.next_window_start()))
     except Exception:  # surface loader errors in the trainer
         queue.put(RuntimeError(f"balanced packing worker failed:\n{traceback.format_exc()}"))
 
@@ -264,8 +282,8 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
     Resume: ``state_dict`` holds the stream position after the last packing window handed out in full. It does not
     depend on the number of ranks or the window size, so a run can resume on a different data-parallel degree or
     window. Inside a window there is no resumable position: periodic checkpoints must fall on window boundaries
-    (``checkpoint_steps``, checked by the trainer at startup; with the default window every step is one), and a
-    final save inside a window stores an incomplete marker that raises on load.
+    (``resumable_interval``, checked by the trainer at startup; with the default window every step is one), and a
+    final save inside a window stores no position, which raises on load.
     """
 
     @dataclass(kw_only=True, slots=True)
@@ -293,7 +311,7 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
         window_steps = resolve_window_steps(config.window_steps, num_microbatches_per_optimizer_step)
         self.window_steps = window_steps
         # Optimizer steps between window boundaries, the only positions the loader can resume from.
-        self.checkpoint_steps = window_steps // math.gcd(window_steps, num_microbatches_per_optimizer_step or 1)
+        self.resumable_interval = window_steps // math.gcd(window_steps, num_microbatches_per_optimizer_step or 1)
         logger.info(
             f"BalancedPackedSFTDataLoader: window_steps {window_steps} (configured {config.window_steps}, "
             f"micro-batches per optimizer step {num_microbatches_per_optimizer_step})"
@@ -310,16 +328,17 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
             world=dp_world_size, rank=dp_rank, context=context,
         )
         self._packer = packer
-        self._check = {"seed": config.seed, "split": config.split, "row_tokens": num_tokens_per_batch}
-        # The state after the last row handed to the trainer: "fresh" before the first row, "boundary" with the
-        # packer's position after a completed window, "incomplete" inside one.
-        self._state: dict[str, Any] = {"kind": "fresh"}
-        self._start()
+        # What identifies the stream: a saved WindowStart only applies to the same one.
+        self._stream = {"seed": config.seed, "split": config.split, "row_tokens": num_tokens_per_batch}
+        # Where the next window starts if the last row handed to the trainer ended a window, None inside a window.
+        # Before the first row that is the start of window 0.
+        self._window_start: WindowStart | None = WindowStart(window=0, index=0, pending=[])
+        self._start_worker()
 
-    def _start(self, *, state: dict[str, Any] | None = None) -> None:
+    def _start_worker(self, window_start: WindowStart | None = None) -> None:
         ctx = mp.get_context("spawn")
         self._queue = ctx.Queue(maxsize=12)
-        self._proc = ctx.Process(target=_balanced_worker, args=(self._packer, self._queue, state), daemon=True)
+        self._proc = ctx.Process(target=_balanced_worker, args=(self._packer, self._queue, window_start), daemon=True)
         self._proc.start()
 
     def __iter__(self) -> Iterator[TrainerBatch]:
@@ -332,39 +351,39 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
                 continue
             if isinstance(item, Exception):
                 raise item
-            row, state = item
-            self._state = {"kind": "boundary", **state} if state is not None else {"kind": "incomplete"}
+            row, self._window_start = item
             yield self._collate(row)
 
     def state_dict(self) -> dict[str, Any]:
         # One JSON string: the checkpointer flattens nested values into keys, which must exist again when loading.
         # The state is the same on every rank (they all pack the same stream).
-        if self._state["kind"] == "incomplete":
+        if self._window_start is None:
             logger.warning(
                 "BalancedPackedSFTDataLoader: saving inside a packing window; this checkpoint cannot restore the "
                 "data loader (load it with --checkpoint.exclude_from_loading dataloader)"
             )
-        return {"packer": json.dumps({**self._check, **self._state})}
+            window_start = None
+        else:
+            window_start = asdict(self._window_start)
+        return {"packer": json.dumps({**self._stream, "window_start": window_start})}
 
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
         state = json.loads(state_dict["packer"])
-        if state["kind"] == "incomplete":
+        if state["window_start"] is None:
             raise ValueError(
                 "the checkpoint was saved inside a packing window, so it holds no data loader position; resume from "
                 "a checkpoint at a window boundary, or load this one with --checkpoint.exclude_from_loading dataloader "
                 "to start the data stream again"
             )
-        for key, value in self._check.items():
+        for key, value in self._stream.items():
             if state[key] != value:
                 raise ValueError(
                     f"BalancedPackedSFTDataLoader: the checkpoint has {key} {state[key]}, this run {value}; the "
                     "position only applies to the same stream (exclude dataloader from loading to start it again)"
                 )
-        if state["kind"] == "fresh":
-            return
         self.close()
-        self._state = state
-        self._start(state={k: state[k] for k in ("window", "index", "pending")})
+        self._window_start = WindowStart(**state["window_start"])
+        self._start_worker(self._window_start)
 
     def close(self) -> None:
         if self._proc.is_alive():

@@ -40,7 +40,7 @@ class BaseDataLoader(Stateful, ABC, Configurable):
     """Enforces the `Stateful`, `state_dict()`, and `load_state_dict()` contract."""
 
     max_num_documents: int | None = None
-    checkpoint_steps: int = 1
+    resumable_interval: int = 1
     """Optimizer steps between the positions the loader can resume from, counted from where it started. A
     checkpoint that saves the loader's state must fall on one (the trainer checks the schedule at startup)."""
 
