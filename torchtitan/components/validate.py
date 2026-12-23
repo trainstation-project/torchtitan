@@ -167,9 +167,6 @@ class Validator(BaseValidator):
             tokenizer=self.tokenizer,
             max_context_length=self.seq_len,
             num_tokens_per_batch=self.num_tokens_per_batch,
-            # An eval pass has no optimizer step: a loader whose window defaults to the micro-batches of one
-            # step (BalancedPackedSFTDataLoader) balances one pass at a time.
-            gradient_accumulation_steps=1,
         )
 
         validation_iterator = iter(iterate_and_close_dataloader(validation_dataloader))
