@@ -22,7 +22,7 @@ repos:
     hooks:
     -   id: insert-license
         files: \.py$
-        exclude: ^torchtitan/models/common/fast_swiglu\.py$  # trainstation copyright
+        exclude: ^(torchtitan/models/common/fast_swiglu\.py|tests/unit_tests/cpu/components/data/test_balanced_(window|packer)\.py)$  # trainstation copyright
         args:
         - --license-filepath
         - assets/license_header.txt
