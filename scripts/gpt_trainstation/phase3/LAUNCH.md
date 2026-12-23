@@ -42,7 +42,8 @@ full (`--checkpoint.no-last-save-model-only`).
 
 ## Check in the first 10 steps
 
-- The log shows `--dataloader.window_steps 2` (the launcher computes 56 / 28) and the first launch excludes
+- The log shows `BalancedPackedSFTDataLoader: window_steps 2` (the loader's default: the 2 micro-batches of a step
+  on 28 GPUs) and the first launch excludes
   `dataloader,lr_scheduler,train_state` from loading.
 - LR at step 1 is 6.025e-5 (W&B `lr`), falling by about 3.9e-9 a step (3.0e-5 over 7,736 steps) to 3.0e-5 at the end.
 - 7,340,032 tokens per step: global batch 56 rows of 131,072, 2 micro-batches per rank.

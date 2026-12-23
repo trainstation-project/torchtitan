@@ -390,7 +390,9 @@ def gpt_trainstation_4b_sft(
     format on the kimi-k3-d1 tokenizer. The loss is on the tokens with
     ``loss_mask`` 1 (what the assistant generates). Conversations are packed
     into one 128K row per GPU and step, with attention and positions inside
-    each conversation (``BalancedPackedSFTDataLoader``).
+    each conversation (``BalancedPackedSFTDataLoader``). With one micro-batch
+    per step the loader's default window is 1 step: it balances the GPUs of
+    each step and never moves rows between steps.
 
     AdamW at 1e-5 with cosine decay to 1e-6. The loader repeats the data: set
     ``--training.steps`` to the passes wanted (one pass is the data's tokens /
@@ -466,8 +468,8 @@ def gpt_trainstation_4b_midtrain_phase3_sft(
     GPU and micro-batch (``BalancedPackedSFTDataLoader``).
 
     The batch is the pretraining one (56 x 128K = 7,340,032 tokens: 8 GPUs run 7 micro-batches each, 28 GPUs 2).
-    Set ``--dataloader.window_steps`` to the micro-batches per step so the loader balances the GPUs within a step
-    only (the launch scripts do). The LR decays linearly from where Phase 2 ends (6.025e-5) to half of it, the
+    The loader's window defaults to the micro-batches per step, so it balances the GPUs within a step only;
+    ``--dataloader.window_steps`` overrides it. The LR decays linearly from where Phase 2 ends (6.025e-5) to half of it, the
     floor of the pretraining schedule (3e-5); ``--lr_scheduler.min_lr_factor 1.0`` keeps it constant instead. The
     loader repeats the data: ``--training.steps`` sets the passes. The default is two passes over the 12/22 mix
     ``mix-p3-1222`` (25.69B tokens a pass: single-turn sets once, agentic traces twice), 51.4B tokens."""

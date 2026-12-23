@@ -14,10 +14,10 @@ Qwen4 teacher). Config: `gpt_trainstation_4b_midtrain_phase3_sft` in
 3. Mix (`make_mix.py`): symlinks each tokenized set into one folder, a chosen number of copies per pass, and
    prints tokens and steps per pass. Agentic sets get 2 copies, single-turn 1, and the run takes 2 passes.
 4. Train (`midtrain_phase3.sh`, `midtrain_phase3_4nodes.sh`): `BalancedPackedSFTDataLoader` packs one 128K row
-   per GPU and micro-batch; 56 rows (7,340,032 tokens) a step, as in pretraining. `--dataloader.window_steps`
-   defaults to the micro-batches per step (7 on 8 GPUs, 2 on 28), so cost balancing only moves rows between the
-   GPUs of a step. A relaunch with the same `--dump_folder` resumes from the newest checkpoint, data loader
-   included.
+   per GPU and micro-batch; 56 rows (7,340,032 tokens) a step, as in pretraining. The loader's window
+   (`--dataloader.window_steps`, default 0) is the micro-batches of one step (7 on 8 GPUs, 2 on 28), so cost
+   balancing only moves rows between the GPUs of a step. A relaunch with the same `--dump_folder` resumes from
+   the newest checkpoint, data loader included.
 
 The tokenizer is kimi-k3-d1 with digit splitting plus Qwen4's control tokens (`<|im_start|>` 162485,
 `<|im_end|>` 162486, `<think>` 162487, `</think>` 162488, `<tool_call>` 162489, `</tool_call>` 162490); rows

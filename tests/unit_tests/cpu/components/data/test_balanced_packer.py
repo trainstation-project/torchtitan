@@ -14,7 +14,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from torchtitan.components.data.pretokenized import _BalancedPacker
+from torchtitan.components.data.pretokenized import (
+    _BalancedPacker,
+    BalancedPackedSFTDataLoader,
+)
 from torchtitan.components.data.types import DatasetBuildContext
 
 CAP = 256
@@ -81,3 +84,45 @@ def test_rows_fit_in_the_context(tmp_path) -> None:
         rows = [p.next() for p in packers]
         for row in rows:
             assert sum(len(doc.input_ids) for doc in row) <= CAP
+
+
+def test_loader_resumes_with_the_default_window(tmp_path) -> None:
+    _write_rows(tmp_path, 300)
+    config = BalancedPackedSFTDataLoader.Config(dataset_path=str(tmp_path))
+    kwargs = dict(
+        dp_world_size=2, dp_rank=0, max_context_length=CAP, num_tokens_per_batch=CAP
+    )
+
+    def build(**extra):
+        return BalancedPackedSFTDataLoader(config, **kwargs, **extra)
+
+    loader = build(gradient_accumulation_steps=3)
+    try:
+        assert loader._packer["window_steps"] == 3
+        it = iter(loader)
+        for _ in range(4):
+            next(it)
+        saved = loader.state_dict()
+        for _ in range(3):
+            next(it)
+        expected = loader.state_dict()
+    finally:
+        loader.close()
+
+    # Resume state still restores with the default window.
+    resumed = build(gradient_accumulation_steps=3)
+    try:
+        resumed.load_state_dict(saved)
+        it = iter(resumed)
+        for _ in range(3):
+            next(it)
+        assert resumed.state_dict() == expected
+    finally:
+        resumed.close()
+
+    config.window_steps = 5
+    override = build(gradient_accumulation_steps=3)
+    try:
+        assert override._packer["window_steps"] == 5
+    finally:
+        override.close()
