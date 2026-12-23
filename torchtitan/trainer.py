@@ -559,8 +559,12 @@ class Trainer(torch.distributed.checkpoint.stateful.Stateful, Configurable):
                     assert (
                         lm_head is not None
                     ), "Last PP stage must have lm_head for ChunkedLossWrapper"
-                    self.loss_fn.set_lm_head(lm_head)
-                    self.model_parts[-1]._skip_lm_head = True
+                    self.loss_fn.set_lm_head(
+                        lm_head
+                    )
+                    self.model_parts[
+                        -1
+                    ]._skip_lm_head = True
             else:
                 assert len(self.model_parts) == 1
                 lm_head = self.model_parts[0].lm_head
@@ -568,7 +572,9 @@ class Trainer(torch.distributed.checkpoint.stateful.Stateful, Configurable):
                     lm_head is not None
                 ), "Model must have lm_head for ChunkedLossWrapper"
                 self.loss_fn.set_lm_head(lm_head)
-                self.model_parts[0]._skip_lm_head = True
+                self.model_parts[
+                    0
+                ]._skip_lm_head = True
 
         # initialize device memory monitor and get peak flops for MFU calculation
         device_memory_monitor = self.metrics_processor.device_memory_monitor
