@@ -30,7 +30,7 @@ See `LAUNCH.md` for the real 4-node run.
 
 The scripts as run on the MI355X nodes (paths under `/mnt/shared/charlie/phase3`): `env.sh` (venv, tokenizer,
 caches), `prepare_single_turn_all.sh`, `tokenize_agentic.sh` (12/21 SWE sets), `tokenize_agentic_1222.sh`
-(12/22 sets), `tokenize_rts.sh`, `make_mix_1222.sh`, `run.sh` (one training segment, W&B optional) and
+(12/22 sets), `tokenize_rts.sh`, `make_mix_1222.sh`, `tokenize_tb_1223.sh` and `make_mix_tb_1223.sh` (12/23 TB2.1 sets), `run.sh` (one training segment, W&B optional) and
 `run_loop.sh` (restarts after a crash).
 
 ## 12/22 mix (`mix-p3-1222`)
@@ -122,3 +122,24 @@ With the likely-good part at 2 passes (1 copy) instead of 4, the launch mix woul
 
 Pass the steps with `--training.steps` when using a mix other than `mix-p3-1222`. Every mix has an eval split
 (`eval/`, 1% of rows by task); train row counts in each mix folder are twice the table's for the agentic sets.
+
+## 12/23 TB2.1 terminal sets (`node/tokenize_tb_1223.sh`, `node/make_mix_tb_1223.sh`)
+
+Alex's TB2.1 collection (`trainstation-project/terminal-bench-21-traces`, 137,071 rollouts, 66.4% solved) adds two
+sets to the four already in the 12/22 mixes; the four have the same revisions as on 12/22. terminal-lego was still
+being uploaded (about half), so it is pinned at the revision below; a top-up should tokenize only the rows after it.
+Same tokenizer, tools and settings as the other terminal sets (all rollouts kept, effort high).
+
+| set | revision | rollouts (solved / not) | train rows | tokens | supervised | max len | dropped |
+|---|---|---|---|---|---|---|---|
+| terminaltraj | ad356cf8 | 6,688 (5,518 / 1,170) | 6,605 | 68.5M | 30.8M | 120,168 | 10 no reasoning, 3 too long |
+| terminal-lego | 29e0bf3d | 25,200 (24,258 / 942) | 24,831 | 157.3M | 76.7M | 121,258 | 117 no reasoning |
+
+`--drop-verifier-access` drops 0 and 3 rollouts (`-noverif` twins, not used). Checks as in the 12/22 sets: 10/10
+sampled rows re-render id for id, one think pair per assistant turn, tools equal to the mini-swe-agent file, no
+control strings; 2 terminal-lego turns are empty and a few tool calls are malformed, as the teacher wrote them.
+
+| mix | one pass | steps (2 passes) |
+|---|---|---|
+| `mix-p3-1222-clean-rts-good-iflast-tb1223` (launch mix plus the two sets at 2 copies) | 28.84B | 7,860 |
+| `mix-p3-1222-rts-good-iflast-tb1223` (without the verifier-access filter) | 29.36B | 8,002 |
