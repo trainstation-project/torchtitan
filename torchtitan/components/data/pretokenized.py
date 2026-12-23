@@ -280,11 +280,7 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
         balances the GPUs within a step: 7 on 8 GPUs and 2 on 28 GPUs at 56 rows of 128K per step, 1 when every
         GPU runs one micro-batch per step. A positive value overrides it. Rows are sorted by cost only inside a
         window, so a window that spans optimizer steps groups rows of similar cost into the same step and makes
-        steps lumpy (all long agentic traces, or all short single-turn rows)."""
-
-        skip_rows: int = 0
-        """Rows of the stream to skip on every rank before the first one (to replay a run from a known step:
-        steps x gradient accumulation steps)."""
+        steps lumpy (all long rows, or all short rows)."""
 
         skip_rows: int = 0
         """Rows of the stream to skip on every rank before the first one (to replay a run from a known step:
