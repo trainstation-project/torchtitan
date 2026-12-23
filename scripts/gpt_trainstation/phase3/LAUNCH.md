@@ -46,8 +46,10 @@ full (`--checkpoint.no-last-save-model-only`).
   `dataloader,lr_scheduler,train_state` from loading.
 - LR at step 1 is 6.025e-5 (W&B `lr`), falling by about 3.9e-9 a step (3.0e-5 over 7,736 steps) to 3.0e-5 at the end.
 - 7,340,032 tokens per step: global batch 56 rows of 131,072, 2 micro-batches per rank.
-- Loss close to the one-node test run's at the same steps (`p3-1node-1222`, W&B project `phase3-prep`): the
-  packer builds the same 56 rows per step on 8 GPUs x window 7 and on 28 GPUs x window 2.
+- The packer builds the same 56 rows per step on 8 GPUs x window 7 and on 28 GPUs x window 2 (checked on 20
+  windows), so on the same mix and seed the loss should track a one-node run step for step. The one-node
+  rehearsal (`p3-1node-1222b`, W&B project `phase3-prep`) runs `mix-p3-1222`, not the launch mix, so its loss is
+  only a rough reference here (same starting checkpoint and LR, different rows).
 - Step time about 25 s (window 2 on 28 GPUs: about 54 h for 7,736 steps).
 
 ## After a crash
@@ -58,12 +60,15 @@ incomplete (no `.metadata`), delete that step folder first.
 
 ## Checkpoints to keep
 
-`keep-latest-k 3` deletes old checkpoints. To keep the end of pass 1 (one pass = 3,501 steps) and two others,
-start next to the run:
+`keep-latest-k 3` deletes old checkpoints. To keep the end of pass 1 and two others, start the copier next to
+the run. The steps depend on the mix: take the quarter points of `STEPS`, each rounded to the nearest multiple
+of 50 (checkpoints land every 50 steps), with the pass-1 point rounded down so it holds only pass-1 data. For the
+launch mix (7,736 steps, pass 1 ends at step 3,868) that is 1950 3850 5800; for `mix-p3-1222` (7,002 steps) it
+was 1750 3500 5250.
 
 ```
 nohup bash $CODE/scripts/gpt_trainstation/phase3/node/keep_checkpoints.sh \
-  /mnt/shared/charlie/phase3/runs/$RUN/dump 1750 3500 5250 > /mnt/shared/charlie/phase3/runs/$RUN/logs/keep.log 2>&1 &
+  /mnt/shared/charlie/phase3/runs/$RUN/dump 1950 3850 5800 > /mnt/shared/charlie/phase3/runs/$RUN/logs/keep.log 2>&1 &
 ```
 
 It copies each step to `dump/keep/step-N` (41 GB each) once the save is complete.
