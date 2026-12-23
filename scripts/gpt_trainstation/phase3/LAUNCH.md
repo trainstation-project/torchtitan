@@ -48,8 +48,16 @@ full (`--checkpoint.no-last-save-model-only`).
 ## After a crash
 
 Run the same command again with the same `RUN`: the run resumes from its newest complete checkpoint, data loader
-included (it packs the window it stopped in again). Do not pass a new seed or `skip_rows`. If a checkpoint is
+included: the loader saves the stream position after the step it checkpointed (with the default window every step
+ends a packing window), and goes on from there. Do not pass a new seed or `skip_rows`. If a checkpoint is
 incomplete (no `.metadata`), delete that step folder first.
+
+The saved position does not depend on the GPU count, so the run can also resume on another number of GPUs that
+divides the 56 rows of a step (the 4-node script fixes HSDP 4 x 7, so that needs a changed launch; the window
+follows the GPU count by default). The steps get the same documents; loss then
+matches the unbroken run to about 1e-5, not bit for bit (a 4-GPU resume of an 8-GPU run, 12/23). With a
+non-default `--dataloader.window_steps`, the trainer refuses a `--checkpoint.interval` that would save inside a
+window.
 
 ## Checkpoints to keep
 
