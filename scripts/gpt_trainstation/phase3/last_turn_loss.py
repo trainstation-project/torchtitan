@@ -51,7 +51,9 @@ def main() -> None:
                 windows = np.lib.stride_tricks.sliding_window_view(ids, len(header))
                 turns = int((windows == header).all(axis=1).sum())
                 if turns != len(starts):
-                    raise ValueError(f"{path}: {turns} assistant turns but {len(starts)} loss runs")
+                    raise ValueError(
+                        f"{path}: {turns} assistant turns but {len(starts)} loss runs"
+                    )
                 new = np.zeros_like(mask)
                 new[starts[-1] : ends[-1]] = 1
                 counts["rows"] += 1
