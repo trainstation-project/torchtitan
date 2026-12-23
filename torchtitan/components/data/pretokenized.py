@@ -136,9 +136,6 @@ def pretokenized_sft_dataset(dataset_path: str, *, split: str) -> SingleDatasetC
     )
 
 
-_STATE_VERSION = 2  # version 1: the window start and rows taken (unmerged PR 58), not portable
-
-
 class _BalancedPacker:
     """The packing of BalancedPackedSFTDataLoader, in its worker process (numpy only)."""
 
@@ -360,15 +357,10 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
                 "BalancedPackedSFTDataLoader: saving inside a packing window; this checkpoint cannot restore the "
                 "data loader (load it with --checkpoint.exclude_from_loading dataloader)"
             )
-        return {"packer": json.dumps({"version": _STATE_VERSION, **self._check, **self._state})}
+        return {"packer": json.dumps({**self._check, **self._state})}
 
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
-        state = json.loads(state_dict["packer"]) if state_dict.get("packer") else {}
-        if state.get("version") != _STATE_VERSION:
-            raise ValueError(
-                f"unsupported BalancedPackedSFTDataLoader state (version {state.get('version')}, expected "
-                f"{_STATE_VERSION}); load the checkpoint with --checkpoint.exclude_from_loading dataloader"
-            )
+        state = json.loads(state_dict["packer"])
         if state["kind"] == "incomplete":
             raise ValueError(
                 "the checkpoint was saved inside a packing window, so it holds no data loader position; resume from "
