@@ -286,6 +286,10 @@ class BalancedPackedSFTDataLoader(BaseDataLoader):
         """Rows of the stream to skip on every rank before the first one (to replay a run from a known step:
         steps x gradient accumulation steps)."""
 
+        skip_rows: int = 0
+        """Rows of the stream to skip on every rank before the first one (to replay a run from a known step:
+        steps x gradient accumulation steps)."""
+
     def __init__(self, config: Config, *, dp_world_size: int, dp_rank: int, max_context_length: int,
                  num_tokens_per_batch: int, gradient_accumulation_steps: int | None = None, **kwargs: Any) -> None:
         import grain.python as grain
