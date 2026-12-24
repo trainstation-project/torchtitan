@@ -21,7 +21,7 @@ from torchtitan.components.optimizer import (
     OptimizersContainer,
     ParamGroupConfig,
 )
-from torchtitan.config import ParallelismConfig, TrainingConfig
+from torchtitan.config import Function, ParallelismConfig, TrainingConfig
 from torchtitan.distributed.activation_checkpoint import RegionAC, SelectiveAC
 from torchtitan.distributed.flex_shard import BucketConfig, ComputeLayout, Owned
 from torchtitan.distributed.parallel_dims import MeshAxisName
@@ -457,6 +457,10 @@ def gpt_trainstation_4b_midtrain_32k_resume(
     return config
 
 
+def _is_phase3_eval_step(step: int) -> bool:
+    return step % 700 == 0
+
+
 def gpt_trainstation_4b_midtrain_phase3_sft(
     seq_len: int | None = 131072,
 ) -> GptTrainstationTrainer.Config:
@@ -473,7 +477,8 @@ def gpt_trainstation_4b_midtrain_phase3_sft(
     floor of the pretraining schedule (3e-5); ``--lr_scheduler.min_lr_factor 1.0`` keeps it constant instead. The
     loader repeats the data: ``--training.steps`` sets the passes. The default is two passes over the
     data_prep_1223 launch mix ``mix-p3-1223c`` (28.46B tokens a pass: single-turn sets once, agentic traces
-    twice), 56.9B tokens."""
+    twice), 56.9B tokens. The checkpoint of every 700th step is kept for downstream evaluation (about 11 over the
+    run) whatever ``--checkpoint.keep_latest_k`` is; the launch script's 3 covers the rest."""
     config = gpt_trainstation_4b_midtrain_32k_resume(seq_len=seq_len)
     context_len = config.training.max_context_length
     config.lr = 6.025e-5  # every param group's lr (GptTrainstationTrainer)
@@ -484,6 +489,7 @@ def gpt_trainstation_4b_midtrain_phase3_sft(
     config.dataloader = BalancedPackedSFTDataLoader.Config(
         dataset_path="SET_--dataloader.dataset_path"
     )
+    config.checkpoint.purge_exempt = Function.Config(fn=_is_phase3_eval_step)
     return config
 
 

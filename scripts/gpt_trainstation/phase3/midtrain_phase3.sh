@@ -14,7 +14,8 @@
 # step, 4 nodes of 7 GPUs run 2. Several nodes use HSDP with one replica per node of an NGPU-way shard (shard
 # groups stay inside a node: across nodes only GPUs of the same local rank share an RDMA rail); their networking
 # (RCCL, GLOO_SOCKET_IFNAME, LD_LIBRARY_PATH) is set up by the caller. Full checkpoints every 50 steps, latest 3
-# kept, written asynchronously; trainer args given on the command line override these.
+# kept plus every 700th step (the config's purge_exempt), written asynchronously; trainer args given on the
+# command line override these.
 #
 # Environment:
 #   CKPT, DATA, HIPKITTENS_LIB   (required) see above; absolute paths

@@ -57,8 +57,7 @@ tokenizer is kimi-k3-d1 with digit splitting plus Qwen4's control tokens (`<|im_
 ### The mix
 
 One pass has the single-turn sets once and each agentic set twice: 28,463,356,191 tokens, 3,878 steps of 7,340,032
-tokens. Training does 2 passes, so `--training.steps 7756`. The quarter points of the run, rounded to the
-checkpoint interval of 50 (the end of pass 1 rounded down), are steps 1950, 3850 and 5800.
+tokens. Training does 2 passes, so `--training.steps 7756`.
 
 | set | copies | train rows | tokens | supervised tokens | tokens per pass |
 |---|---|---|---|---|---|
@@ -91,3 +90,7 @@ checkpoint interval of 50 (the end of pass 1 rounded down), are steps 1950, 3850
 (7,340,032 tokens) a step, as in pretraining. The loader's window (`--dataloader.window_steps`, default 0) is the
 micro-batches of one step (7 on 8 GPUs, 2 on 28), so cost balancing only moves rows between the GPUs of a step. A
 relaunch with the same `--dump_folder` resumes from the newest checkpoint, data loader included.
+
+The script saves a full checkpoint every 50 steps and keeps the latest 3. The config also keeps the checkpoint of
+every 700th step (700, 1400, ..., 7700: 11 over the run) for downstream evaluation: `checkpoint.purge_exempt`
+exempts those steps from the purge.
