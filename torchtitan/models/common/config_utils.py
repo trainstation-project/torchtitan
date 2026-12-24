@@ -55,12 +55,21 @@ DEFAULT_DEBUG_MODEL_SEQ_LEN = 2048
 
 
 def _make_fused_linear_init(gate_init: Callable, up_init: Callable) -> Callable:
-    """Build an initializer for an interleaved 2D gate/up linear weight."""
+    """Build an initializer for an interleaved 2D gate/up linear weight.
+
+    As in ``fused_qkv_param_init``: if ``t`` is a sharded DTensor, ``new_empty``
+    returns a ``Replicate`` DTensor, so the gate and up halves are drawn on the
+    full tensor and ``copy_`` keeps each rank's shard. Unflattening the sharded
+    ``t`` itself fails when the shard degree does not divide its rows (e.g.
+    2 * 9216 rows over dp_shard=7).
+    """
 
     def _init(t: torch.Tensor) -> None:
-        gate_up = t.unflatten(0, (-1, 2))
+        gate_up = t.new_empty(t.shape[0] // 2, 2, *t.shape[1:])
         gate_init(gate_up[:, 0])
         up_init(gate_up[:, 1])
+        with torch.no_grad():
+            t.copy_(gate_up.view(t.shape))
 
     return _init
 

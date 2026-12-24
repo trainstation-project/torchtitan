@@ -7,6 +7,11 @@
 #   HIPKITTENS_LIB=<Primus-Turbo build>/primus_turbo/pytorch/_C.cpython-312-x86_64-linux-gnu.so \
 #     scripts/gpt_trainstation/midtrain_phase1.sh [extra trainer args]
 #
+# Phase 2 (128K context) continues from Phase 1's final checkpoint with the same script:
+#   CKPT=<Phase 1 dump folder>/checkpoint/step-17030 CONFIG=gpt_trainstation_4b_midtrain_128k_resume \
+#   BLEND=scripts/gpt_trainstation/blends/phase2-128k-d60-l40.txt HIPKITTENS_LIB=... \
+#     scripts/gpt_trainstation/midtrain_phase1.sh [extra trainer args]
+#
 # Environment:
 #   CKPT             (required) DCP step folder of the starting checkpoint (absolute path)
 #   HIPKITTENS_LIB   (required) Primus-Turbo extension with the HipKittens attention ops
@@ -23,10 +28,13 @@
 #                    pretraining run's optimizer and LR; gpt_trainstation_4b_midtrain_32k restarts them)
 #   TUNABLEOP_RESULTS  TunableOp GEMM results (default tunableop/results_mi355x_<micro-batch>.csv for this
 #                    model on MI355X, valid for the versions in its Validator lines; none turns TunableOp off;
-#                    to retune, train a few steps with PYTORCH_TUNABLEOP_TUNING=1)
+#                    to retune, train a few steps with PYTORCH_TUNABLEOP_TUNING=1; Phase 2's 1x128K
+#                    micro-batch uses the 4x32k results: the same 131,072-token GEMMs)
 #
 # The full phase is 125B tokens: gpt_trainstation_4b_midtrain_32k_resume runs 17,030 steps of 7,340,032 tokens
 # (its default); gpt_trainstation_4b_midtrain_32k needs --training.steps 29802 (4M tokens per step).
+# Phase 2 is 50B tokens: gpt_trainstation_4b_midtrain_128k_resume runs 6,812 steps of 7,340,032 tokens, which
+# needs a data-parallel degree dividing 56 (8 GPUs: 7 micro-batches each).
 # To save checkpoints add --checkpoint.no-load-only (and --checkpoint.interval N); the config
 # loads the model only and saves nothing by default.
 

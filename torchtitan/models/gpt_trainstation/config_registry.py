@@ -457,6 +457,26 @@ def gpt_trainstation_4b_midtrain_32k_resume(
     return config
 
 
+def gpt_trainstation_4b_midtrain_128k_resume(
+    seq_len: int | None = 131072,
+) -> GptTrainstationTrainer.Config:
+    """Phase 2 midtraining at 128K context, continuing Phase 1 from its final checkpoint with
+    ``gpt_trainstation_4b_midtrain_32k_resume``'s schedule: the model and AdamW state load (pass
+    ``--checkpoint.exclude_from_loading dataloader,lr_scheduler,train_state`` on the first launch), no warmup, and
+    the LR decays linearly from Phase 1's final LR (half of 2.41e-4) to half of that, over 6,812 steps at the
+    pretraining batch size (56 x 128K = 7,340,032 tokens; 50B tokens in all). The data-parallel degree must divide 56:
+    8 GPUs (7 micro-batches each) or 28 (4 nodes x 7 GPUs, 2 each), not 32. One 128K sample per GPU and micro-batch
+    is the same 131,072 tokens as Phase 1's four 32K samples, so the same activation memory and the same 12 blocks
+    without recomputation."""
+    config = gpt_trainstation_4b_midtrain_32k_resume(seq_len=seq_len)
+    context_len = config.training.max_context_length
+    config.lr = 1.205e-4  # every param group's lr (GptTrainstationTrainer)
+    config.training.num_tokens_per_microbatch_per_dp_rank = context_len
+    config.training.num_tokens_per_train_step = 56 * context_len
+    config.training.steps = 6812
+    return config
+
+
 def gpt_trainstation_7b(
     seq_len: int | None = None,
 ) -> GptTrainstationTrainer.Config:

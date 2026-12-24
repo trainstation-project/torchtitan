@@ -10,6 +10,7 @@ import pytest
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torchtitan.components.data.megatron import MegatronDataLoader
 from torchtitan.components.data.pretokenized import BalancedPackedSFTDataLoader
 from torchtitan.components.tokenizer import HuggingFaceTokenizer
 from torchtitan.config import ConfigManager
@@ -23,7 +24,9 @@ from torchtitan.models.gpt_trainstation.config_registry import (
     gpt_trainstation_2b,
     gpt_trainstation_4b,
     gpt_trainstation_4b_128k,
+    gpt_trainstation_4b_midtrain_128k_resume,
     gpt_trainstation_4b_midtrain_32k,
+    gpt_trainstation_4b_midtrain_32k_resume,
     gpt_trainstation_4b_sft,
     gpt_trainstation_debugmodel,
     gpt_trainstation_debugmodel_megatron,
@@ -575,6 +578,33 @@ def test_4b_midtrain_32k_matches_4b_at_32k() -> None:
     model = config.model_spec.model
     assert len(model.layers) == 32 and model.vocab_size == 162816
     assert config.checkpoint.initial_load_model_only
+
+
+def test_4b_midtrain_128k_resume_continues_phase_1() -> None:
+    phase1, config = (
+        gpt_trainstation_4b_midtrain_32k_resume(),
+        gpt_trainstation_4b_midtrain_128k_resume(),
+    )
+    assert isinstance(config.dataloader, MegatronDataLoader.Config)
+    assert (
+        config.training.max_context_length
+        == config.dataloader.sequence_length
+        == 131072
+    )
+    # One 128K sample per GPU and micro-batch: the tokens of Phase 1's four 32K samples.
+    assert config.training.num_tokens_per_microbatch_per_dp_rank == 4 * 32768
+    # 50B tokens at the pretraining batch size, as in Phase 1.
+    steps, tokens = config.training.steps, config.training.num_tokens_per_train_step
+    assert tokens == phase1.training.num_tokens_per_train_step == 7340032
+    assert (steps - 1) * tokens < 50e9 <= steps * tokens
+    # Phase 1's schedule continued: starts at Phase 1's final LR, no warmup, linear decay to half of it.
+    assert config.lr == phase1.lr * phase1.lr_scheduler.min_lr_factor
+    for field in ("warmup_steps", "decay_ratio", "decay_type", "min_lr_factor"):
+        assert getattr(config.lr_scheduler, field) == getattr(
+            phase1.lr_scheduler, field
+        )
+    assert not config.checkpoint.initial_load_model_only
+    assert config.activation_checkpoint == phase1.activation_checkpoint
 
 
 def test_causal_attention_pairs_counts_each_document_piece() -> None:
