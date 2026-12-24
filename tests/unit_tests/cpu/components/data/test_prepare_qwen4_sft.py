@@ -9,6 +9,7 @@
 import json
 
 import pyarrow.parquet as pq
+import pytest
 
 from scripts.data.prepare_qwen4_sft import tokenize_rows, write_splits
 
@@ -61,7 +62,6 @@ def test_loss_mask_is_the_assistant_answer():
 def test_formats_and_skips():
     lines = [
         _vllm_row("Hi", reasoning="think first", effort="high"),
-        {"instruction": "1+1?", "output": "2"},
         {
             "messages": [
                 {"role": "user", "content": "a"},
@@ -84,13 +84,18 @@ def test_formats_and_skips():
         "skipped: no reasoning with effort high": 1,
         "skipped: longer than --max-tokens": 1,
         "kept (effort high)": 1,
-        "kept (effort off)": 2,
+        "kept (effort off)": 1,
         "skipped: reasoning with effort off": 1,
         "skipped: control-token string in text": 1,
         "skipped: no assistant tokens": 1,
     }
     targets = bytes(i for i, m in zip(*rows[0]) if m and i < 256)
     assert targets == b"think firstHi"
+
+
+def test_unknown_row_layout_raises():
+    with pytest.raises(ValueError, match="instruction"):
+        tokenize_rows([{"instruction": "1+1?", "output": "2"}], _ByteTokenizer())
 
 
 def test_write_splits(tmp_path):
@@ -121,6 +126,41 @@ def test_write_splits_keeps_a_prompt_in_one_split(tmp_path):
         for split in sizes
     }
     assert not prompts["train"] & prompts["eval"]
+
+
+def test_loss_on_last_turn_only(tmp_path):
+    """Two rows of one conversation (one and two assistant turns) and a row of
+    another: the loss stays on each row's last assistant turn, and the rows are
+    written in the same splits and order as without the option."""
+    first = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
+    second = first + [
+        {"role": "user", "content": "r"},
+        {"role": "assistant", "content": "b"},
+    ]
+    other = [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}]
+    rows, _ = tokenize_rows(
+        [{"messages": m} for m in (first, second, other)], _ByteTokenizer()
+    )
+    written = {}
+    for last_only in (False, True):
+        out = tmp_path / str(last_only)
+        write_splits(rows, out, eval_fraction=0.3, loss_on_last_turn_only=last_only)
+        written[last_only] = {
+            split: pq.read_table(out / split / "00000.parquet").to_pylist()
+            for split in ("train", "eval")
+        }
+    for split in ("train", "eval"):
+        assert len(written[True][split]) == len(written[False][split])
+        for every_turn, last_turn in zip(written[False][split], written[True][split]):
+            ids = every_turn["input_ids"]
+            assert last_turn["input_ids"] == ids
+            targets = [
+                bytes(i for i, m in zip(ids, row["loss_mask"]) if m and i < 256)
+                for row in (every_turn, last_turn)
+            ]
+            assert targets[1] == targets[0][-1:]
+    # The two rows of the first conversation share a prompt: one split has both.
+    assert sorted(len(written[True][split]) for split in ("train", "eval")) == [1, 2]
 
 
 def test_reasoning_field_in_history():
