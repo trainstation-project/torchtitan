@@ -9,6 +9,7 @@
 import json
 
 import pyarrow.parquet as pq
+import pytest
 
 from scripts.data.prepare_qwen4_sft import tokenize_rows, write_splits
 
@@ -61,7 +62,6 @@ def test_loss_mask_is_the_assistant_answer():
 def test_formats_and_skips():
     lines = [
         _vllm_row("Hi", reasoning="think first", effort="high"),
-        {"instruction": "1+1?", "output": "2"},
         {
             "messages": [
                 {"role": "user", "content": "a"},
@@ -84,13 +84,18 @@ def test_formats_and_skips():
         "skipped: no reasoning with effort high": 1,
         "skipped: longer than --max-tokens": 1,
         "kept (effort high)": 1,
-        "kept (effort off)": 2,
+        "kept (effort off)": 1,
         "skipped: reasoning with effort off": 1,
         "skipped: control-token string in text": 1,
         "skipped: no assistant tokens": 1,
     }
     targets = bytes(i for i, m in zip(*rows[0]) if m and i < 256)
     assert targets == b"think firstHi"
+
+
+def test_unknown_row_layout_raises():
+    with pytest.raises(ValueError, match="instruction"):
+        tokenize_rows([{"instruction": "1+1?", "output": "2"}], _ByteTokenizer())
 
 
 def test_write_splits(tmp_path):
@@ -121,6 +126,52 @@ def test_write_splits_keeps_a_prompt_in_one_split(tmp_path):
         for split in sizes
     }
     assert not prompts["train"] & prompts["eval"]
+
+
+def test_weight_zero_turn_has_no_loss():
+    """An assistant message with ``weight`` 0 stays in ``input_ids`` and gets
+    no loss: with it on every turn but the last, only the last turn is
+    trained. A row whose every assistant message has it is skipped."""
+    plain = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a"},
+        {"role": "user", "content": "r"},
+        {"role": "assistant", "content": "b"},
+        {"role": "user", "content": "s"},
+        {"role": "assistant", "content": "c"},
+    ]
+    first_off = [dict(m) for m in plain]
+    first_off[1]["weight"] = 0
+    last_only = [dict(m) for m in first_off]
+    last_only[3]["weight"] = 0
+    all_off = [dict(m, weight=0) if m["role"] == "assistant" else m for m in plain]
+    rows, counts = tokenize_rows(
+        [{"messages": m} for m in (plain, first_off, last_only, all_off)],
+        _ByteTokenizer(),
+    )
+    assert counts == {"kept (effort off)": 3, "skipped: no assistant tokens": 1}
+    assert all(ids == rows[0][0] for ids, _ in rows)
+    targets = [
+        bytes(i for i, m in zip(ids, mask) if m and i < 256) for ids, mask in rows
+    ]
+    assert targets == [b"abc", b"bc", b"c"]
+
+
+def test_weight_other_than_zero_or_one_raises():
+    """``weight`` 1 is the same as no ``weight``; any other value is an error
+    rather than a trained turn."""
+    plain = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
+
+    def with_weight(weight):
+        return [{"messages": [plain[0], dict(plain[1], weight=weight)]}]
+
+    tokenizer = _ByteTokenizer()
+    assert tokenize_rows(with_weight(1), tokenizer) == tokenize_rows(
+        [{"messages": plain}], tokenizer
+    )
+    for weight in (0.5, "0"):
+        with pytest.raises(ValueError, match="weight must be 0 or 1"):
+            tokenize_rows(with_weight(weight), tokenizer)
 
 
 def test_reasoning_field_in_history():
