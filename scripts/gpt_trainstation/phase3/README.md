@@ -26,14 +26,15 @@ No selection, filter or prompt is applied here. The traces are built once, outsi
 (private) with the code that built them, the rules and the row counts of every rule:
 
 - [trainstation-project/phase3-single-turn-traces](https://huggingface.co/datasets/trainstation-project/phase3-single-turn-traces)
-  (b862fbcb): `nemotron_math_v4`, `omr`, `ocr2`, `rstar_seed` and `if_sft_v2`. Its card has the filters of the
+  (a5fbd08d): `nemotron_math_v4`, `omr`, `ocr2`, `rstar_seed` and `if_sft_v2`. Its card has the filters of the
   mid-train data plan, the think split (an rStar response with more than one `</think>` is dropped), the prompt
-  text added, the OCR2 question join, the dedup between sets, the rows of if-sft-v2 dropped because the assistant
-  speaks as a model of another lab, and the `weight` 0 on the context turns of if-sft-v2.
+  text added, the OCR2 question join, the dedup between sets, the rows of if-sft-v2 dropped because an assistant
+  turn names ChatGPT, OpenAI, a GPT model or DeepSeek or speaks as a model of another lab, and the `weight` 0 on
+  the context turns of if-sft-v2.
 - [trainstation-project/phase3-agentic-traces](https://huggingface.co/datasets/trainstation-project/phase3-agentic-traces)
-  (7ce4ee48): the 6 SWE, 6 terminal and 2 RTS sets, one row per rollout. Its card has the tag drops, the identity
-  and verifier-access rules, the RTS rollouts dropped for a stray `</thinking>`, `</function>` or `</parameter>` in
-  the assistant's text, and the `weight` 0 on the assistant turns the terminal harness rejected.
+  (689e8d88): the 6 SWE, 6 terminal and 2 RTS sets, one row per rollout. Its card has the tag drops, the identity
+  and verifier-access rules, the rollouts dropped for a stray `</thinking>`, `</function>` or `</parameter>` in the
+  assistant's text, and the `weight` 0 on the assistant turns the terminal harness rejected.
 - `math_k4` and `code_pool4` are `shuo-yuan/granite-sft-math-speciale-k4` and `shuo-yuan/granite-sft-code-pool4`,
   tokenized as published.
 
@@ -47,7 +48,7 @@ tokenizer is kimi-k3-d1 with digit splitting plus Qwen4's control tokens (`<|im_
   training context for the others. Longer rows are dropped.
 - An assistant message with `weight` 0 stays in the context and gets no loss. The traces carry it on the rejected
   turns of the terminal sets and on every assistant turn but the last of an `if_sft_v2` row (its multi-turn
-  conversations are stored as one row per trained turn). No option is needed for it.
+  conversations are stored as one row per trained turn).
 - Rows with no reasoning in any assistant turn of a thinking-on row, and rows whose text contains one of the
   control strings above, are dropped.
 - Eval rows go to each set's `eval/` and are not read by the training loader. The split is by prompt: 0.2% of the

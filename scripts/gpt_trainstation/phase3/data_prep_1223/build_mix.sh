@@ -15,7 +15,7 @@ PY=${PY:-python}
 TOKENIZER=${TOKENIZER:-$P3/tokenizer/kimi-k3-d1-qwen4}
 WORKERS=${WORKERS:-64}
 
-# The rows of sets.tsv, tab separated: name kind copies repo revision files max_tokens options
+# The rows of sets.tsv, tab separated: name kind copies repo revision files max_tokens
 sets() { grep -v '^#' "$HERE/sets.tsv"; }
 
 # Each set's files into $RAW/<repository name>. A set whose REVISION.<name> file there starts with the pinned
