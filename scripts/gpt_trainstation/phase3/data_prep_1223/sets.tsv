@@ -1,4 +1,4 @@
-# The Phase 3 launch mix, one row per set. Read by download.sh, tokenize.sh and mix.sh.
+# The Phase 3 launch mix, one row per set. Read by build_mix.sh.
 # name: set name in the mix. kind: single (single-turn; 0.2% of its prompts go to eval) or agentic (1%). copies:
 # links per pass in the mix. repo / revision: the Hugging Face dataset and the commit used. files: the set's files
 # in the repo (the allow pattern of the download and the input of the tokenizer, in name order). max_tokens: longer

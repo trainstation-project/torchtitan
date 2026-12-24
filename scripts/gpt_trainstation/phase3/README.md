@@ -8,7 +8,7 @@ Qwen4 teacher). Config: `gpt_trainstation_4b_midtrain_phase3_sft` in
 ## Pipeline
 
 1. Data (`data_prep_1223/`): one table (`data_prep_1223/sets.tsv`) defines the 21 sets of the launch mix, their
-   Hugging Face sources at pinned revisions and copies; `data_prep_1223/build_all.sh` downloads them, tokenizes each
+   Hugging Face sources at pinned revisions and copies; `data_prep_1223/build_mix.sh` downloads them, tokenizes each
    with `scripts/data/prepare_qwen4_sft.py` (Qwen4 chat rendering) and links them into the mix folder with
    `make_mix.py`. The selection of the traces is not in this repository: the two dataset cards that
    `data_prep_1223/README.md` points to have the rules, the code and the counts.

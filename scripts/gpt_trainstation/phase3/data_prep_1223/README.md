@@ -1,26 +1,19 @@
 # data_prep_1223: the Phase 3 launch mix
 
-These scripts build the data folder the Phase 3 launch reads (`$TOK/mix-p3-1223c/train/*.parquet`): they download
-the traces of every set from Hugging Face at pinned revisions, tokenize each set with
-`scripts/data/prepare_qwen4_sft.py` and link the sets into the mix. `sets.tsv` lists every set: its source,
-revision, files, copies per pass and tokenizer options.
+`build_mix.sh` builds the data folder the Phase 3 launch reads (`$TOK/mix-p3-1223c/train/*.parquet`) in three steps:
+it downloads the traces of every set from Hugging Face at pinned revisions, tokenizes each set with
+`scripts/data/prepare_qwen4_sft.py` and links the sets into the mix with `../make_mix.py`. `sets.tsv` lists every
+set: its source, revision, files, copies per pass and tokenizer options.
 
 ```
 cd /mnt/shared/charlie/phase3/<checkout>/scripts/gpt_trainstation/phase3/data_prep_1223
-HF_TOKEN=... bash build_all.sh       # download.sh, tokenize.sh, mix.sh -> $TOK/mix-p3-1223c
+HF_TOKEN=... bash build_mix.sh       # download, tokenize, mix -> $TOK/mix-p3-1223c
+bash build_mix.sh tokenize mix       # only the named steps
 ```
 
-Defaults are in `common.sh`: downloads go to `$P3/raw-1223c` and tokenized sets to `$P3/tok-1223c`, where `P3` is
-`/mnt/shared/charlie/phase3`; `PY` is the Python that has `transformers`, `pyarrow` and `huggingface_hub`.
-
-| file | what it does |
-|---|---|
-| `sets.tsv` | one row per set: name, kind (single or agentic), copies per pass, repo, revision, files, max tokens, tokenizer options |
-| `common.sh` | paths, the tokenizer and the `sets <kind>` reader |
-| `download.sh` | downloads each set's files at its revision into `$RAW/<repository name>`; skips a set whose `REVISION.<name>` file matches |
-| `tokenize.sh` | `scripts/data/prepare_qwen4_sft.py` per set into `$TOK/<name>` |
-| `mix.sh` | links the sets into `$TOK/mix-p3-1223c` (`../make_mix.py`), prints tokens per pass and steps |
-| `build_all.sh` | runs the three steps |
+The settings are at the top of the script: downloads go to `$P3/raw-1223c` and tokenized sets to `$P3/tok-1223c`,
+where `P3` is `/mnt/shared/charlie/phase3`; `PY` is the Python that has `transformers`, `pyarrow` and
+`huggingface_hub`. The download skips a set whose `REVISION.<name>` file in the download folder matches.
 
 ## Where the traces come from
 
@@ -37,7 +30,7 @@ with the code that built them, the rules and the row counts of every rule:
 - `math_k4` and `code_pool4` are `shuo-yuan/granite-sft-math-speciale-k4` and `shuo-yuan/granite-sft-code-pool4`,
   tokenized as published.
 
-Both datasets are private; `download.sh` needs an `HF_TOKEN` that can read them.
+Both datasets are private; the download needs an `HF_TOKEN` that can read them.
 
 ## Tokenization
 
