@@ -16,9 +16,8 @@ RMSNorm, tied embedding, no biases), so the weights load into
 ``Qwen3ForCausalLM`` under renamed keys and stock transformers / vLLM serve
 them. ``config.json`` is written from the flavor's model config.
 
-Only the model weights are read: the checkpoint's ``model.*`` entries (a full
-training checkpoint also holds the optimizer) or, for a model-only checkpoint,
-all entries. The fused ``w13`` and QKV projections are saved under their
+Only the model weights are read (a full training checkpoint also holds the
+optimizer, LR scheduler, data loader and training state). The fused ``w13`` and QKV projections are saved under their
 logical ``w1``/``w3`` and ``wq``/``wk``/``wv`` keys by the model's state-dict
 hooks, so there is nothing to split here. ``--tokenizer`` copies a tokenizer
 folder (see ``scripts/chat_template/build_kimi_qwen4_fast_tokenizer.py``) next
@@ -99,18 +98,26 @@ def qwen3_config(flavor: str) -> dict:
     }
 
 
-def load_model_weights(checkpoint_dir: str | Path) -> dict[str, torch.Tensor]:
-    """The model's tensors of a DCP folder, keyed as in the model's state dict."""
+def load_model_weights(
+    checkpoint_dir: str | Path, num_layers: int
+) -> dict[str, torch.Tensor]:
+    """The model's tensors of a DCP folder, keyed as in the model's state dict.
+
+    A training checkpoint stores them next to ``optimizer.*``, ``lr_scheduler.*``,
+    ``dataloader.*`` and ``train_state.*`` entries, which are not read."""
     metadata = FileSystemReader(str(checkpoint_dir)).read_metadata()
     entries = metadata.state_dict_metadata
-    prefix = "model." if any(k.startswith("model.") for k in entries) else ""
+    keys = [f"layers.{i}.{name}" for i in range(num_layers) for name in _LAYER_KEYS]
+    keys += [*_TOP_KEYS, "lm_head.weight"]
+    missing = [key for key in keys if key not in entries]
+    if missing:
+        raise ValueError(f"{checkpoint_dir} has no {missing[:3]} ({len(missing)} keys).")
     state_dict = {
-        key: torch.empty(entry.size, dtype=entry.properties.dtype)
-        for key, entry in entries.items()
-        if key.startswith(prefix) and hasattr(entry, "size")
+        key: torch.empty(entries[key].size, dtype=entries[key].properties.dtype)
+        for key in keys
     }
     dcp.load(state_dict, checkpoint_id=str(checkpoint_dir))
-    return {key[len(prefix) :]: value for key, value in state_dict.items()}
+    return state_dict
 
 
 def to_qwen3_state_dict(
@@ -147,7 +154,7 @@ def convert(
 ) -> None:
     out_dir = Path(out_dir)
     config = qwen3_config(flavor)
-    weights = load_model_weights(checkpoint_dir)
+    weights = load_model_weights(checkpoint_dir, config["num_hidden_layers"])
     embedding = weights["tok_embeddings.weight"]
     config["vocab_size"] = vocab_size or embedding.shape[0]
     if tuple(embedding.shape) != (config["vocab_size"], config["hidden_size"]):
