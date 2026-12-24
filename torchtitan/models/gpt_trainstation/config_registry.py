@@ -472,15 +472,15 @@ def gpt_trainstation_4b_midtrain_phase3_sft(
     ``--dataloader.window_steps`` overrides it. The LR decays linearly from where Phase 2 ends (6.025e-5) to half of it, the
     floor of the pretraining schedule (3e-5); ``--lr_scheduler.min_lr_factor 1.0`` keeps it constant instead. The
     loader repeats the data: ``--training.steps`` sets the passes. The default is two passes over the
-    data_prep_1223 launch mix ``mix-p3-1223c`` (28.52B tokens a pass: single-turn sets once, agentic traces
-    twice), 57.0B tokens."""
+    data_prep_1223 launch mix ``mix-p3-1223c`` (28.46B tokens a pass: single-turn sets once, agentic traces
+    twice), 56.9B tokens."""
     config = gpt_trainstation_4b_midtrain_32k_resume(seq_len=seq_len)
     context_len = config.training.max_context_length
     config.lr = 6.025e-5  # every param group's lr (GptTrainstationTrainer)
     config.lr_scheduler.min_lr_factor = 3e-5 / 6.025e-5
     config.training.num_tokens_per_microbatch_per_dp_rank = context_len
     config.training.num_tokens_per_train_step = 56 * context_len
-    config.training.steps = 7772
+    config.training.steps = 7756
     config.dataloader = BalancedPackedSFTDataLoader.Config(
         dataset_path="SET_--dataloader.dataset_path"
     )

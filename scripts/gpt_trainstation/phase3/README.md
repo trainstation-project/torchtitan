@@ -30,8 +30,9 @@ No selection, filter or prompt is applied here. The traces are built once, outsi
   mid-train data plan, the think split, the prompt text added, the OCR2 question join, the dedup between sets and
   the rows of if-sft-v2 dropped because the assistant speaks as a model of another lab.
 - [trainstation-project/phase3-agentic-traces](https://huggingface.co/datasets/trainstation-project/phase3-agentic-traces)
-  (e9dfcd09): the 6 SWE, 6 terminal and 2 RTS sets, one row per rollout. Its card has the tag drops, the identity
-  and verifier-access rules, and the `weight` 0 on the assistant turns the terminal harness rejected.
+  (7ce4ee48): the 6 SWE, 6 terminal and 2 RTS sets, one row per rollout. Its card has the tag drops, the identity
+  and verifier-access rules, the RTS rollouts dropped for a stray `</thinking>`, `</function>` or `</parameter>` in
+  the assistant's text, and the `weight` 0 on the assistant turns the terminal harness rejected.
 - `math_k4` and `code_pool4` are `shuo-yuan/granite-sft-math-speciale-k4` and `shuo-yuan/granite-sft-code-pool4`,
   tokenized as published.
 
@@ -53,9 +54,9 @@ tokenizer is kimi-k3-d1 with digit splitting plus Qwen4's control tokens (`<|im_
 
 ### The mix
 
-One pass has the single-turn sets once and each agentic set twice: 28,524,186,537 tokens, 3,886 steps of 7,340,032
-tokens. Training does 2 passes, so `--training.steps 7772`. The quarter points of the run, rounded to the
-checkpoint interval of 50 (the end of pass 1 rounded down), are steps 1950, 3850 and 5850.
+One pass has the single-turn sets once and each agentic set twice: 28,463,356,191 tokens, 3,878 steps of 7,340,032
+tokens. Training does 2 passes, so `--training.steps 7756`. The quarter points of the run, rounded to the
+checkpoint interval of 50 (the end of pass 1 rounded down), are steps 1950, 3850 and 5800.
 
 | set | copies | train rows | tokens | supervised tokens | tokens per pass |
 |---|---|---|---|---|---|
@@ -78,8 +79,8 @@ checkpoint interval of 50 (the end of pass 1 rounded down), are steps 1950, 3850
 | term-termigen | 2 | 12,777 | 165,929,337 | 77,140,426 | 331,858,674 |
 | term-terminaltraj | 2 | 6,605 | 68,506,133 | 30,765,551 | 137,012,266 |
 | term-terminal-lego | 2 | 24,825 | 157,091,861 | 76,250,124 | 314,183,722 |
-| rts-resolved | 2 | 15,139 | 275,783,364 | 157,950,101 | 551,566,728 |
-| rts-good | 2 | 45,079 | 1,164,214,000 | 702,540,052 | 2,328,428,000 |
+| rts-resolved | 2 | 14,863 | 269,797,398 | 154,512,301 | 539,594,796 |
+| rts-good | 2 | 44,216 | 1,139,784,793 | 687,481,710 | 2,279,569,586 |
 
 ## Training
 
