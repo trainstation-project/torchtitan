@@ -163,6 +163,31 @@ def test_loss_on_last_turn_only(tmp_path):
     assert sorted(len(written[True][split]) for split in ("train", "eval")) == [1, 2]
 
 
+def test_weight_zero_turn_has_no_loss():
+    """An assistant message with ``weight`` 0 stays in ``input_ids`` and gets
+    no loss; a row whose every assistant message has it is skipped."""
+    plain = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a"},
+        {"role": "user", "content": "r"},
+        {"role": "assistant", "content": "b"},
+    ]
+    first_off = [dict(m) for m in plain]
+    first_off[1]["weight"] = 0
+    all_off = [dict(m, weight=0) if m["role"] == "assistant" else m for m in plain]
+    rows, counts = tokenize_rows(
+        [{"messages": m} for m in (plain, first_off, all_off)], _ByteTokenizer()
+    )
+    assert counts == {"kept (effort off)": 2, "skipped: no assistant tokens": 1}
+    (ids, mask), (ids_off, mask_off) = rows
+    assert ids_off == ids
+    targets = [
+        bytes(i for i, m in zip(ids, row_mask) if m and i < 256)
+        for row_mask in (mask, mask_off)
+    ]
+    assert targets == [b"ab", b"b"]
+
+
 def test_reasoning_field_in_history():
     """vLLM's ``reasoning`` is kept in every assistant message, not only in the
     response."""

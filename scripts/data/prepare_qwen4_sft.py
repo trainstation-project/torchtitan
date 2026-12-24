@@ -41,6 +41,10 @@ the same split.
 each row only, for sets that store a multi-turn conversation as one row per
 trained turn (rows that share a prefix). The split is not changed by it.
 
+An assistant message with ``weight`` 0 (the OpenAI fine-tuning convention) stays
+in the context and gets no loss, e.g. a turn the agent harness rejected. A row
+left with no loss is skipped.
+
 ``reasoning_effort`` "none" (vLLM) is the template's "off", and "medium", which
 Qwen4 does not have, is rendered as "high". Without one, a row
 is "off" when no assistant turn has reasoning and "high" otherwise. A row whose
@@ -73,7 +77,14 @@ from torchtitan.components.chat_template import apply_qwen4_chat_template
 
 _ROLES = ("system", "user", "assistant", "tool")
 # Not listed: vLLM's "reasoning", which _load_message moves to "reasoning_content".
-_MESSAGE_FIELDS = ("role", "content", "reasoning_content", "tool_calls", "tool_call_id")
+_MESSAGE_FIELDS = (
+    "role",
+    "content",
+    "reasoning_content",
+    "tool_calls",
+    "tool_call_id",
+    "weight",
+)
 # Effort in the data -> effort qwen4.jinja renders. Qwen4 has no "medium" (the
 # template raises on it); data that has it is rendered as "high", the default.
 _EFFORTS = {
@@ -178,15 +189,39 @@ def tokenize_rows(
         except ValueError:
             counts["skipped: control-token string in text"] += 1
             continue
-        if not any(chat.loss_mask):
+        loss_mask = _without_weight_zero_turns(chat.loss_mask, messages)
+        if not any(loss_mask):
             counts["skipped: no assistant tokens"] += 1
             continue
         if max_tokens is not None and len(chat.input_ids) > max_tokens:
             counts["skipped: longer than --max-tokens"] += 1
             continue
-        rows.append((chat.input_ids, chat.loss_mask))
+        rows.append((chat.input_ids, loss_mask))
         counts[f"kept (effort {effort})"] += 1
     return rows, counts
+
+
+def _without_weight_zero_turns(loss_mask: list[int], messages: list[dict]) -> list[int]:
+    """``loss_mask`` without the loss of the assistant messages that have
+    ``weight`` 0. Each assistant turn is one run of ones."""
+    turns = [m for m in messages if m["role"] == "assistant"]
+    if all(m.get("weight") != 0 for m in turns):
+        return loss_mask
+    starts = [
+        i for i, m in enumerate(loss_mask) if m and (i == 0 or not loss_mask[i - 1])
+    ]
+    if len(starts) != len(turns):
+        raise ValueError(
+            f"{len(starts)} runs in loss_mask for {len(turns)} assistant turns."
+        )
+    loss_mask = list(loss_mask)
+    for start, turn in zip(starts, turns):
+        if turn.get("weight") == 0:
+            end = start
+            while end < len(loss_mask) and loss_mask[end]:
+                loss_mask[end] = 0
+                end += 1
+    return loss_mask
 
 
 def _last_turn_only(loss_mask: list[int]) -> list[int]:
