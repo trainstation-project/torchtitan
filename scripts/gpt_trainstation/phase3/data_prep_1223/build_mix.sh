@@ -21,7 +21,7 @@ sets() { grep -v '^#' "$HERE/sets.tsv"; }
 # Each set's files into $RAW/<repository name>. A set whose REVISION.<name> file there starts with the pinned
 # revision is skipped.
 download() {
-    sets | while IFS=$'\t' read -r name kind copies repo revision files max_tokens options; do
+    sets | while IFS=$'\t' read -r name kind copies repo revision files max_tokens; do
         dir=$RAW/${repo##*/}
         if [[ -f $dir/REVISION.$name && $(cat "$dir/REVISION.$name") == "$revision"* ]]; then
             echo "$name: have $revision"
@@ -29,28 +29,32 @@ download() {
         fi
         echo "$name: $repo@$revision -> $dir"
         "$PY" - "$repo" "$revision" "$dir" "$files" "$name" <<'PY'
-import sys
+import fnmatch, glob, os, sys
 from huggingface_hub import HfApi, snapshot_download
 repo, revision, local_dir, files, name = sys.argv[1:]
 sha = HfApi().dataset_info(repo, revision=revision).sha
 snapshot_download(repo, repo_type="dataset", revision=sha, local_dir=local_dir,
                   allow_patterns=[files, "README.md"], max_workers=16)
+# A file left from an earlier revision that this one no longer has would be tokenized too.
+wanted = fnmatch.filter(HfApi().list_repo_files(repo, repo_type="dataset", revision=sha), files)
+for path in glob.glob(f"{local_dir}/{files}"):
+    if os.path.relpath(path, local_dir) not in wanted:
+        os.remove(path)
 open(f"{local_dir}/REVISION.{name}", "w").write(sha + "\n")
 PY
     done
 }
 
 # Each set into $TOK/<name>: the Qwen4 chat rendering on the kimi-k3-d1-qwen4 tokenizer. The eval split is by
-# prompt: 0.2% of a single-turn set, 1% of an agentic set. max_tokens and the other options come from sets.tsv.
+# prompt: 0.2% of a single-turn set, 1% of an agentic set. max_tokens comes from sets.tsv.
 tokenize() {
-    sets | while IFS=$'\t' read -r name kind copies repo revision files max_tokens options; do
+    sets | while IFS=$'\t' read -r name kind copies repo revision files max_tokens; do
         fraction=0.002
         if [ "$kind" = agentic ]; then fraction=0.01; fi
-        if [ "$options" = - ]; then options=; fi
         echo "== $name"
         # shellcheck disable=SC2086
         (cd "$TT" && "$PY" scripts/data/prepare_qwen4_sft.py --tokenizer "$TOKENIZER" --out "$TOK/$name" \
-            --max-tokens "$max_tokens" --eval-fraction "$fraction" --num-workers "$WORKERS" $options \
+            --max-tokens "$max_tokens" --eval-fraction "$fraction" --num-workers "$WORKERS" \
             $RAW/${repo##*/}/$files) < /dev/null
     done
 }
@@ -59,7 +63,7 @@ tokenize() {
 # prints tokens and steps per pass).
 mix() {
     specs=()
-    while IFS=$'\t' read -r name kind copies repo revision files max_tokens options; do
+    while IFS=$'\t' read -r name kind copies repo revision files max_tokens; do
         specs+=("$name=$TOK/$name:$copies")
     done < <(sets)
     "$PY" "$TT/scripts/gpt_trainstation/phase3/make_mix.py" --out "$TOK/mix-p3-1223c" "${specs[@]}"

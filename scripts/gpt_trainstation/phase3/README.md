@@ -8,7 +8,7 @@ Qwen4 teacher). Config: `gpt_trainstation_4b_midtrain_phase3_sft` in
 ## Data
 
 `data_prep_1223/sets.tsv` lists the 21 sets of the launch mix: source, pinned revision, files, copies per pass and
-tokenizer options. `data_prep_1223/build_mix.sh` downloads them from Hugging Face, tokenizes each with
+token limit. `data_prep_1223/build_mix.sh` downloads them from Hugging Face, tokenizes each with
 `scripts/data/prepare_qwen4_sft.py` and links them into the mix folder with `make_mix.py`:
 
 ```
@@ -26,9 +26,10 @@ No selection, filter or prompt is applied here. The traces are built once, outsi
 (private) with the code that built them, the rules and the row counts of every rule:
 
 - [trainstation-project/phase3-single-turn-traces](https://huggingface.co/datasets/trainstation-project/phase3-single-turn-traces)
-  (21fa11c5): `nemotron_math_v4`, `omr`, `ocr2`, `rstar_seed` and `if_sft_v2`. Its card has the filters of the
-  mid-train data plan, the think split, the prompt text added, the OCR2 question join, the dedup between sets and
-  the rows of if-sft-v2 dropped because the assistant speaks as a model of another lab.
+  (b862fbcb): `nemotron_math_v4`, `omr`, `ocr2`, `rstar_seed` and `if_sft_v2`. Its card has the filters of the
+  mid-train data plan, the think split (an rStar response with more than one `</think>` is dropped), the prompt
+  text added, the OCR2 question join, the dedup between sets, the rows of if-sft-v2 dropped because the assistant
+  speaks as a model of another lab, and the `weight` 0 on the context turns of if-sft-v2.
 - [trainstation-project/phase3-agentic-traces](https://huggingface.co/datasets/trainstation-project/phase3-agentic-traces)
   (7ce4ee48): the 6 SWE, 6 terminal and 2 RTS sets, one row per rollout. Its card has the tag drops, the identity
   and verifier-access rules, the RTS rollouts dropped for a stray `</thinking>`, `</function>` or `</parameter>` in
@@ -44,9 +45,9 @@ tokenizer is kimi-k3-d1 with digit splitting plus Qwen4's control tokens (`<|im_
 
 - `--max-tokens`: 32,768 for `nemotron_math_v4`, `omr` and `ocr2` ("up to 32k tok" in the data plan), the 131,072
   training context for the others. Longer rows are dropped.
-- `--loss-on-last-turn-only` for `if_sft_v2`: its multi-turn conversations are stored as one row per trained turn.
-- An assistant message with `weight` 0 (the rejected turns of the terminal sets) stays in the context and gets no
-  loss. No option is needed for it.
+- An assistant message with `weight` 0 stays in the context and gets no loss. The traces carry it on the rejected
+  turns of the terminal sets and on every assistant turn but the last of an `if_sft_v2` row (its multi-turn
+  conversations are stored as one row per trained turn). No option is needed for it.
 - Rows with no reasoning in any assistant turn of a thinking-on row, and rows whose text contains one of the
   control strings above, are dropped.
 - Eval rows go to each set's `eval/` and are not read by the training loader. The split is by prompt: 0.2% of the
