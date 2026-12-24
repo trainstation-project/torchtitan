@@ -128,64 +128,33 @@ def test_write_splits_keeps_a_prompt_in_one_split(tmp_path):
     assert not prompts["train"] & prompts["eval"]
 
 
-def test_loss_on_last_turn_only(tmp_path):
-    """Two rows of one conversation (one and two assistant turns) and a row of
-    another: the loss stays on each row's last assistant turn, and the rows are
-    written in the same splits and order as without the option."""
-    first = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
-    second = first + [
-        {"role": "user", "content": "r"},
-        {"role": "assistant", "content": "b"},
-    ]
-    other = [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}]
-    rows, _ = tokenize_rows(
-        [{"messages": m} for m in (first, second, other)], _ByteTokenizer()
-    )
-    written = {}
-    for last_only in (False, True):
-        out = tmp_path / str(last_only)
-        write_splits(rows, out, eval_fraction=0.3, loss_on_last_turn_only=last_only)
-        written[last_only] = {
-            split: pq.read_table(out / split / "00000.parquet").to_pylist()
-            for split in ("train", "eval")
-        }
-    for split in ("train", "eval"):
-        assert len(written[True][split]) == len(written[False][split])
-        for every_turn, last_turn in zip(written[False][split], written[True][split]):
-            ids = every_turn["input_ids"]
-            assert last_turn["input_ids"] == ids
-            targets = [
-                bytes(i for i, m in zip(ids, row["loss_mask"]) if m and i < 256)
-                for row in (every_turn, last_turn)
-            ]
-            assert targets[1] == targets[0][-1:]
-    # The two rows of the first conversation share a prompt: one split has both.
-    assert sorted(len(written[True][split]) for split in ("train", "eval")) == [1, 2]
-
-
 def test_weight_zero_turn_has_no_loss():
     """An assistant message with ``weight`` 0 stays in ``input_ids`` and gets
-    no loss; a row whose every assistant message has it is skipped."""
+    no loss: with it on every turn but the last, only the last turn is
+    trained. A row whose every assistant message has it is skipped."""
     plain = [
         {"role": "user", "content": "q"},
         {"role": "assistant", "content": "a"},
         {"role": "user", "content": "r"},
         {"role": "assistant", "content": "b"},
+        {"role": "user", "content": "s"},
+        {"role": "assistant", "content": "c"},
     ]
     first_off = [dict(m) for m in plain]
     first_off[1]["weight"] = 0
+    last_only = [dict(m) for m in first_off]
+    last_only[3]["weight"] = 0
     all_off = [dict(m, weight=0) if m["role"] == "assistant" else m for m in plain]
     rows, counts = tokenize_rows(
-        [{"messages": m} for m in (plain, first_off, all_off)], _ByteTokenizer()
+        [{"messages": m} for m in (plain, first_off, last_only, all_off)],
+        _ByteTokenizer(),
     )
-    assert counts == {"kept (effort off)": 2, "skipped: no assistant tokens": 1}
-    (ids, mask), (ids_off, mask_off) = rows
-    assert ids_off == ids
+    assert counts == {"kept (effort off)": 3, "skipped: no assistant tokens": 1}
+    assert all(ids == rows[0][0] for ids, _ in rows)
     targets = [
-        bytes(i for i, m in zip(ids, row_mask) if m and i < 256)
-        for row_mask in (mask, mask_off)
+        bytes(i for i, m in zip(ids, mask) if m and i < 256) for ids, mask in rows
     ]
-    assert targets == [b"ab", b"b"]
+    assert targets == [b"abc", b"bc", b"c"]
 
 
 def test_reasoning_field_in_history():
