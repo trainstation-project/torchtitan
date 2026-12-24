@@ -3,8 +3,8 @@
 # another set, not in the mix). copies: links per pass in the mix. repo / revision: the Hugging Face dataset and the
 # commit used. raw: folder under $RAW. files: allow pattern of the download, and the input files under raw/.
 # filters (agentic): verifier = --drop-verifier-access; tags=<source> = the drops of swe_tag_drops.py for that
-# source of trainstation-project/qwen4-35b-a3b-miniswe-traces-tags. Every agentic set also gets --min-assistant-turns
-# 2, --drop-identity and --mask-rejected-turns (README).
+# source of trainstation-project/qwen4-35b-a3b-miniswe-traces-tags; mask = --mask-rejected-turns. Every agentic set
+# also gets --min-assistant-turns 2 and --drop-identity (README).
 #name	kind	copies	repo	revision	raw	files	filters
 math_k4	single	1	shuo-yuan/granite-sft-math-speciale-k4	8be7589b	math_k4	*.parquet	-
 code_pool4	single	1	shuo-yuan/granite-sft-code-pool4	cc0423e3	code_pool4	*.parquet	-
@@ -24,11 +24,11 @@ swe-openswe-goldeval	agentic	2	trainstation-project/qwen4-35b-a3b-miniswe-traces
 swe-v2-extra-py	agentic	2	trainstation-project/qwen4-35b-a3b-miniswe-traces-swe-rebench-v2-extra-py	2badd96c	qwen4-35b-a3b-miniswe-traces-swe-rebench-v2-extra-py	traces/*.jsonl.gz	verifier,tags=v2-extra-py
 swe-mimo-code	agentic	2	trainstation-project/qwen4-35b-a3b-miniswe-traces-mimo-code	b910e104	qwen4-35b-a3b-miniswe-traces-mimo-code	traces/*.jsonl.gz	verifier,tags=mimo-code
 swe-tags	source	0	trainstation-project/qwen4-35b-a3b-miniswe-traces-tags	be24f38b	qwen4-35b-a3b-miniswe-traces-tags	index.parquet	-
-term-tmax	agentic	2	trainstation-project/tmax-v1.1-qwen4-35b-a3b-msa-traces-cleaned	081247b3	tmax-v1.1-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	-
-term-calibforge	agentic	2	trainstation-project/calibforge-qwen4-35b-a3b-msa-traces-cleaned	6bf6ebaf	calibforge-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	-
-term-facet	agentic	2	trainstation-project/facet-terminal-qwen4-35b-a3b-msa-traces-cleaned	e8a811fe	facet-terminal-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	-
-term-termigen	agentic	2	trainstation-project/termigen-qwen4-35b-a3b-msa-traces-cleaned	5824f980	termigen-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	-
-term-terminaltraj	agentic	2	trainstation-project/terminaltraj-qwen4-35b-a3b-msa-traces-cleaned	ad356cf8	terminaltraj-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	-
-term-terminal-lego	agentic	2	trainstation-project/terminal-lego-qwen4-35b-a3b-msa-traces-cleaned	29e0bf3d	terminal-lego-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	-
+term-tmax	agentic	2	trainstation-project/tmax-v1.1-qwen4-35b-a3b-msa-traces-cleaned	081247b3	tmax-v1.1-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	mask
+term-calibforge	agentic	2	trainstation-project/calibforge-qwen4-35b-a3b-msa-traces-cleaned	6bf6ebaf	calibforge-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	mask
+term-facet	agentic	2	trainstation-project/facet-terminal-qwen4-35b-a3b-msa-traces-cleaned	e8a811fe	facet-terminal-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	mask
+term-termigen	agentic	2	trainstation-project/termigen-qwen4-35b-a3b-msa-traces-cleaned	5824f980	termigen-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	mask
+term-terminaltraj	agentic	2	trainstation-project/terminaltraj-qwen4-35b-a3b-msa-traces-cleaned	ad356cf8	terminaltraj-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	mask
+term-terminal-lego	agentic	2	trainstation-project/terminal-lego-qwen4-35b-a3b-msa-traces-cleaned	29e0bf3d	terminal-lego-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	mask
 rts-resolved	agentic	2	hrshtv/open-terminal-traces	620b320b	open-terminal-traces	data/rts-resolved-*.parquet	verifier
 rts-good	agentic	2	trainstation-project/open-terminal-traces-rts-likely-good	739715eb	open-terminal-traces-rts-likely-good	data/*.parquet	verifier

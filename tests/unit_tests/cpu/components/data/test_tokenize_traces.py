@@ -134,7 +134,7 @@ def test_row_filters():
     assert len(rows) == 1
     assert counts["skipped: --drop-ids"] == 1
     assert counts["skipped: fewer than 2 assistant turns"] == 1
-    assert counts["skipped: says it is Qwen"] == 1
+    assert counts["skipped: identity"] == 1
 
 
 def test_identity_is_first_person():
@@ -148,3 +148,30 @@ def test_identity_is_first_person():
     assert tt.has_identity_claim(
         [{"role": "assistant", "content": "x", "reasoning_content": "I'm Qwen, so no."}]
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I am the Qwen LLM.",
+        "I function as Qwen here.",
+        "As Claude Code, I edit files.",
+        "I should act as Claude Code.",
+        "I must maintain the specified assistant identity.",
+        "Keep the assistant's identity and go on.",
+    ],
+)
+def test_identity_claims_and_recited_instruction(text):
+    assert tt.has_identity_claim([{"role": "assistant", "content": text}])
+    assert tt.has_identity_claim(
+        [{"role": "assistant", "content": "x", "reasoning_content": text}]
+    )
+    assert not tt.has_identity_claim([{"role": "user", "content": text}])
+
+
+def test_identity_keeps_other_mentions():
+    for text in (
+        "The repo wraps Claude Code hooks; the assistant sets the identity file.",
+        "Qwen is the model under test.",
+    ):
+        assert not tt.has_identity_claim([{"role": "assistant", "content": text}])

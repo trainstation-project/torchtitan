@@ -13,11 +13,12 @@ solved or not. ``--outcomes solved`` keeps ``reward == 1.0`` and, where the row 
 (``verifier_access.py``). Phase 3 (data_prep_1223) also passes:
 
 - ``--min-assistant-turns 2``: drops rollouts with fewer assistant turns (crashed or one-shot starts).
-- ``--drop-identity``: drops rollouts whose assistant says it is Qwen (``IDENTITY``; first person, so a task that
-  only mentions a Qwen system prompt stays).
+- ``--drop-identity``: drops rollouts whose assistant text matches ``IDENTITY``: it says it is Qwen or works as
+  Qwen or Claude Code (first person, so a task that only mentions a Qwen system prompt stays), or it recites the
+  serving stack's hidden instruction about the "assistant identity".
 - ``--drop-ids <file>``: drops the rollouts whose ``trial_name`` or ``trajectory_id`` is a line of the file (the
   tag-based drops of data_prep_1223/swe_tag_drops.py).
-- ``--mask-rejected-turns``: keeps the assistant turns the harness rejected (the next user or tool message starts
+- ``--mask-rejected-turns`` (the terminal sets; ``mask`` in sets.tsv): keeps the assistant turns the harness rejected (the next user or tool message starts
   with one of ``REJECTED``; none of their tool calls ran) in the context but takes them out of the loss, as the
   trainstation-project trace cards ask. Each assistant turn is one run of ones in ``loss_mask``; a row where the
   runs and the turns do not match raises. A rollout whose every assistant turn was rejected is dropped.
@@ -39,7 +40,10 @@ import prepare_qwen4_sft as prep  # noqa: E402
 from verifier_access import verifier_access  # noqa: E402
 
 IDENTITY = re.compile(
-    r"\b(?:I am|I'm)\s+(?:Qwen|Tongyi)\b|\bmy name is Qwen\b|\bQwen, an AI assistant (?:trained|created|developed) by Alibaba"
+    r"\b(?:I am|I'm)\s+(?:the\s+)?(?:Qwen|Tongyi)\b|\bmy name is Qwen\b"
+    r"|\bQwen, an AI assistant (?:trained|created|developed) by Alibaba"
+    r"|\b(?:function|act)(?:s|ing)?\s+as\s+(?:Qwen|Tongyi|Claude Code)\b|\bAs Claude Code, I\b"
+    r"|(?i:\bassistant(?:'s)?\s+identity\b)"
 )
 REJECTED = (
     "Your previous response reached the output token limit",
@@ -122,7 +126,7 @@ def select(
                 ] += 1
                 continue
             if drop_identity and has_identity_claim(messages):
-                counts["skipped: says it is Qwen"] += 1
+                counts["skipped: identity"] += 1
                 continue
         if drop_verifier_access:
             hit = verifier_access(prep._to_conversation(r)[0])
