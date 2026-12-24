@@ -157,6 +157,23 @@ def test_weight_zero_turn_has_no_loss():
     assert targets == [b"abc", b"bc", b"c"]
 
 
+def test_weight_other_than_zero_or_one_raises():
+    """``weight`` 1 is the same as no ``weight``; any other value is an error
+    rather than a trained turn."""
+    plain = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
+
+    def with_weight(weight):
+        return [{"messages": [plain[0], dict(plain[1], weight=weight)]}]
+
+    tokenizer = _ByteTokenizer()
+    assert tokenize_rows(with_weight(1), tokenizer) == tokenize_rows(
+        [{"messages": plain}], tokenizer
+    )
+    for weight in (0.5, "0"):
+        with pytest.raises(ValueError, match="weight must be 0 or 1"):
+            tokenize_rows(with_weight(weight), tokenizer)
+
+
 def test_reasoning_field_in_history():
     """vLLM's ``reasoning`` is kept in every assistant message, not only in the
     response."""

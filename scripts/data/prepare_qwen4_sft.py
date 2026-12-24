@@ -36,7 +36,8 @@ The train/eval split is by prompt (everything before the first assistant
 answer): all rollouts of a task, and all requests of one conversation, go to
 the same split.
 
-An assistant message with ``weight`` 0 (the OpenAI fine-tuning convention) stays
+An assistant message has a ``weight`` of 0 or 1 (the OpenAI fine-tuning
+convention): with 1, the same as no ``weight``, it is trained; with 0 it stays
 in the context and gets no loss, e.g. a turn the agent harness rejected. It is
 also how a set that stores a multi-turn conversation as one row per trained
 turn (rows that share a prefix) marks the turns that are context; the prompt
@@ -202,8 +203,14 @@ def tokenize_rows(
 
 def _without_weight_zero_turns(loss_mask: list[int], messages: list[dict]) -> list[int]:
     """``loss_mask`` without the loss of the assistant messages that have
-    ``weight`` 0. Each assistant turn is one run of ones."""
+    ``weight`` 0; any other ``weight`` than 0 or 1 is an error. Each assistant
+    turn is one run of ones."""
     turns = [m for m in messages if m["role"] == "assistant"]
+    for turn in turns:
+        if turn.get("weight") not in (None, 0, 1):
+            raise ValueError(
+                f"Assistant message weight must be 0 or 1, got {turn['weight']!r}."
+            )
     if all(m.get("weight") != 0 for m in turns):
         return loss_mask
     starts = [
