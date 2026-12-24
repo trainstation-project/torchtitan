@@ -8,8 +8,7 @@
 
     python scripts/data/prepare_qwen4_sft.py --tokenizer <kimi-k3-d1 folder> \\
         --out <dir> [--eval-fraction 0.02] [--resolved-only] [--max-tokens N] \\
-        [--reasoning-effort high] [--tools tools.json] [--loss-on-last-turn-only] \\
-        <jsonl, jsonl.gz or parquet> [...]
+        [--reasoning-effort high] [--tools tools.json] <jsonl, jsonl.gz or parquet> [...]
 
 Writes ``<dir>/train/*.parquet`` and ``<dir>/eval/*.parquet`` with ``input_ids``
 and ``loss_mask`` (int32 and int8 lists of equal length) from
@@ -37,13 +36,13 @@ The train/eval split is by prompt (everything before the first assistant
 answer): all rollouts of a task, and all requests of one conversation, go to
 the same split.
 
-``--loss-on-last-turn-only`` keeps ``loss_mask`` on the last assistant turn of
-each row only, for sets that store a multi-turn conversation as one row per
-trained turn (rows that share a prefix). The split is not changed by it.
-
 An assistant message with ``weight`` 0 (the OpenAI fine-tuning convention) stays
-in the context and gets no loss, e.g. a turn the agent harness rejected. A row
-left with no loss is skipped.
+in the context and gets no loss, e.g. a turn the agent harness rejected. It is
+also how a set that stores a multi-turn conversation as one row per trained
+turn (rows that share a prefix) marks the turns that are context; the prompt
+of such a row, for the split, is everything before its first trained turn, so
+rows of one conversation that train different turns can go to different
+splits. A row left with no loss is skipped.
 
 ``reasoning_effort`` "none" (vLLM) is the template's "off", and "medium", which
 Qwen4 does not have, is rendered as "high". Without one, a row
@@ -224,16 +223,6 @@ def _without_weight_zero_turns(loss_mask: list[int], messages: list[dict]) -> li
     return loss_mask
 
 
-def _last_turn_only(loss_mask: list[int]) -> list[int]:
-    """``loss_mask`` with only its last run of ones kept. Each assistant turn
-    is one run of ones, so that run is the last assistant turn."""
-    end = len(loss_mask) - loss_mask[::-1].index(1)
-    start = end
-    while start > 0 and loss_mask[start - 1]:
-        start -= 1
-    return [0] * start + loss_mask[start:]
-
-
 def write_splits(
     rows: list[tuple[list[int], list[int]]],
     out_dir: str | Path,
@@ -241,19 +230,13 @@ def write_splits(
     eval_fraction: float = 0.02,
     rows_per_file: int = 50_000,
     seed: int = 0,
-    loss_on_last_turn_only: bool = False,
 ) -> dict[str, int]:
     """Shuffle ``rows`` and write ``<out_dir>/{train,eval}/NNNNN.parquet``;
     returns the number of rows per split.
 
     Rows with the same prompt stay in one split, so eval has no task that was
     trained on. Whole prompts go to eval until it has ``eval_fraction`` of the
-    rows.
-
-    ``loss_on_last_turn_only`` writes each row's ``loss_mask`` with the loss on
-    its last assistant turn only. The prompt of a row is still everything
-    before its first assistant turn, so the rows of one conversation stay in
-    one split."""
+    rows."""
     by_prompt = collections.defaultdict(list)
     for row in rows:
         input_ids, loss_mask = row
@@ -270,8 +253,6 @@ def write_splits(
         splits[split].extend(group)
     for split_rows in splits.values():
         rng.shuffle(split_rows)
-        if loss_on_last_turn_only:
-            split_rows[:] = [(ids, _last_turn_only(mask)) for ids, mask in split_rows]
     for split, split_rows in splits.items():
         split_dir = Path(out_dir) / split
         split_dir.mkdir(parents=True, exist_ok=True)
@@ -323,7 +304,6 @@ def main() -> None:
     parser.add_argument("--max-tokens", type=int, default=None)
     parser.add_argument("--reasoning-effort", choices=sorted(_EFFORTS), default=None)
     parser.add_argument("--tools", default=None, help="JSON file with a tools list")
-    parser.add_argument("--loss-on-last-turn-only", action="store_true")
     parser.add_argument("--rows-per-file", type=int, default=50_000)
     parser.add_argument("--num-workers", type=int, default=1, help="one file each")
     parser.add_argument("--seed", type=int, default=0)
@@ -342,10 +322,7 @@ def main() -> None:
         eval_fraction=args.eval_fraction,
         rows_per_file=args.rows_per_file,
         seed=args.seed,
-        loss_on_last_turn_only=args.loss_on_last_turn_only,
     )
-    if args.loss_on_last_turn_only:
-        rows = [(ids, _last_turn_only(mask)) for ids, mask in rows]
     lengths = [len(r[0]) for r in rows]
     print(dict(counts))
     print(
