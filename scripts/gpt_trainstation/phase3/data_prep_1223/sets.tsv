@@ -1,34 +1,27 @@
-# The Phase 3 launch mix, one row per set. Read by download.sh, single_turn.sh, agentic.sh and mix.sh.
-# name: set name in the mix. kind: single (single-turn, single_turn.sh), agentic (agentic.sh) or source (an input of
-# another set, not in the mix). copies: links per pass in the mix. repo / revision: the Hugging Face dataset and the
-# commit used. raw: folder under $RAW. files: allow pattern of the download, and the input files under raw/.
-# filters (agentic): verifier = --drop-verifier-access; tags=<source> = the drops of swe_tag_drops.py for that
-# source of trainstation-project/qwen4-35b-a3b-miniswe-traces-tags; mask = --mask-rejected-turns. Every agentic set
-# also gets --min-assistant-turns 2 and --drop-identity (README).
-#name	kind	copies	repo	revision	raw	files	filters
-math_k4	single	1	shuo-yuan/granite-sft-math-speciale-k4	8be7589b	math_k4	*.parquet	-
-code_pool4	single	1	shuo-yuan/granite-sft-code-pool4	cc0423e3	code_pool4	*.parquet	-
-nemotron_math_v4	single	1	nvidia/Nemotron-SFT-Math-v4	6ff59db3	nemotron_math_v4	*.parquet	-
-omr	single	1	nvidia/OpenMathReasoning	d3d08664	omr	data/cot-*.parquet	-
-ocr2	single	1	nvidia/OpenCodeReasoning-2	eadf5359	ocr2	train/python/*.parquet	-
-ocr2-taco	source	0	BAAI/TACO	d593ed0a	ocr2_sources/BAAI__TACO	ALL/*.parquet	-
-ocr2-apps	source	0	codeparrot/apps	21e74ddf	ocr2_sources/codeparrot__apps	*.jsonl	-
-ocr2-code_contests	source	0	deepmind/code_contests	802411c3	ocr2_sources/deepmind__code_contests	data/*.parquet	-
-ocr2-codeforces	source	0	open-r1/codeforces	fbe3f6e9	ocr2_sources/open-r1__codeforces	data/*.parquet	-
-rstar_seed	single	1	microsoft/rStar-Coder	3a7a0a06	rstar_seed	seed_sft/*.parquet	-
-if_sft_v2	single	1	trainstation-project/if-sft-v2	db3d5cc8	if_sft_v2	pretokenized/*.parquet	-
-swe-scale-swe	agentic	2	trainstation-project/qwen4-35b-a3b-miniswe-traces-scale-swe	fca2b9ae	qwen4-35b-a3b-miniswe-traces-scale-swe	traces/*.jsonl.gz	verifier,tags=scale-swe
-swe-rebench-v2.1	agentic	2	trainstation-project/qwen4-35b-a3b-miniswe-traces-swe-rebench-v2.1	39a28945	qwen4-35b-a3b-miniswe-traces-swe-rebench-v2.1	traces/*.jsonl.gz	verifier,tags=v2.1
-swe-openswe	agentic	2	trainstation-project/qwen4-35b-a3b-miniswe-traces-openswe	1e136e02	qwen4-35b-a3b-miniswe-traces-openswe	traces/*.jsonl.gz	verifier,tags=openswe
-swe-openswe-goldeval	agentic	2	trainstation-project/qwen4-35b-a3b-miniswe-traces-openswe-goldeval	4dfb97fd	qwen4-35b-a3b-miniswe-traces-openswe-goldeval	traces/*.jsonl.gz	verifier,tags=openswe-goldeval
-swe-v2-extra-py	agentic	2	trainstation-project/qwen4-35b-a3b-miniswe-traces-swe-rebench-v2-extra-py	2badd96c	qwen4-35b-a3b-miniswe-traces-swe-rebench-v2-extra-py	traces/*.jsonl.gz	verifier,tags=v2-extra-py
-swe-mimo-code	agentic	2	trainstation-project/qwen4-35b-a3b-miniswe-traces-mimo-code	b910e104	qwen4-35b-a3b-miniswe-traces-mimo-code	traces/*.jsonl.gz	verifier,tags=mimo-code
-swe-tags	source	0	trainstation-project/qwen4-35b-a3b-miniswe-traces-tags	be24f38b	qwen4-35b-a3b-miniswe-traces-tags	index.parquet	-
-term-tmax	agentic	2	trainstation-project/tmax-v1.1-qwen4-35b-a3b-msa-traces-cleaned	081247b3	tmax-v1.1-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	mask
-term-calibforge	agentic	2	trainstation-project/calibforge-qwen4-35b-a3b-msa-traces-cleaned	6bf6ebaf	calibforge-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	mask
-term-facet	agentic	2	trainstation-project/facet-terminal-qwen4-35b-a3b-msa-traces-cleaned	e8a811fe	facet-terminal-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	mask
-term-termigen	agentic	2	trainstation-project/termigen-qwen4-35b-a3b-msa-traces-cleaned	5824f980	termigen-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	mask
-term-terminaltraj	agentic	2	trainstation-project/terminaltraj-qwen4-35b-a3b-msa-traces-cleaned	ad356cf8	terminaltraj-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	mask
-term-terminal-lego	agentic	2	trainstation-project/terminal-lego-qwen4-35b-a3b-msa-traces-cleaned	29e0bf3d	terminal-lego-qwen4-35b-a3b-msa-traces-cleaned	data/*.parquet	mask
-rts-resolved	agentic	2	hrshtv/open-terminal-traces	620b320b	open-terminal-traces	data/rts-resolved-*.parquet	verifier
-rts-good	agentic	2	trainstation-project/open-terminal-traces-rts-likely-good	739715eb	open-terminal-traces-rts-likely-good	data/*.parquet	verifier
+# The Phase 3 launch mix, one row per set. Read by download.sh, tokenize.sh and mix.sh.
+# name: set name in the mix. kind: single (single-turn; 0.2% of its prompts go to eval) or agentic (1%). copies:
+# links per pass in the mix. repo / revision: the Hugging Face dataset and the commit used. files: the set's files
+# in the repo (the allow pattern of the download and the input of the tokenizer, in name order). max_tokens: longer
+# rows are dropped. options: other prepare_qwen4_sft.py options, or -.
+#name	kind	copies	repo	revision	files	max_tokens	options
+math_k4	single	1	shuo-yuan/granite-sft-math-speciale-k4	8be7589b	train-*.parquet	131072	-
+code_pool4	single	1	shuo-yuan/granite-sft-code-pool4	cc0423e3	train-*.parquet	131072	-
+nemotron_math_v4	single	1	trainstation-project/phase3-single-turn-traces	21fa11c5	nemotron_math_v4/*.parquet	32768	-
+omr	single	1	trainstation-project/phase3-single-turn-traces	21fa11c5	omr/*.parquet	32768	-
+ocr2	single	1	trainstation-project/phase3-single-turn-traces	21fa11c5	ocr2/*.parquet	32768	-
+rstar_seed	single	1	trainstation-project/phase3-single-turn-traces	21fa11c5	rstar_seed/*.parquet	131072	-
+if_sft_v2	single	1	trainstation-project/phase3-single-turn-traces	21fa11c5	if_sft_v2/*.parquet	131072	--loss-on-last-turn-only
+swe-scale-swe	agentic	2	trainstation-project/phase3-agentic-traces	e9dfcd09	swe-scale-swe/*.parquet	131072	-
+swe-rebench-v2.1	agentic	2	trainstation-project/phase3-agentic-traces	e9dfcd09	swe-rebench-v2.1/*.parquet	131072	-
+swe-openswe	agentic	2	trainstation-project/phase3-agentic-traces	e9dfcd09	swe-openswe/*.parquet	131072	-
+swe-openswe-goldeval	agentic	2	trainstation-project/phase3-agentic-traces	e9dfcd09	swe-openswe-goldeval/*.parquet	131072	-
+swe-v2-extra-py	agentic	2	trainstation-project/phase3-agentic-traces	e9dfcd09	swe-v2-extra-py/*.parquet	131072	-
+swe-mimo-code	agentic	2	trainstation-project/phase3-agentic-traces	e9dfcd09	swe-mimo-code/*.parquet	131072	-
+term-tmax	agentic	2	trainstation-project/phase3-agentic-traces	e9dfcd09	term-tmax/*.parquet	131072	-
+term-calibforge	agentic	2	trainstation-project/phase3-agentic-traces	e9dfcd09	term-calibforge/*.parquet	131072	-
+term-facet	agentic	2	trainstation-project/phase3-agentic-traces	e9dfcd09	term-facet/*.parquet	131072	-
+term-termigen	agentic	2	trainstation-project/phase3-agentic-traces	e9dfcd09	term-termigen/*.parquet	131072	-
+term-terminaltraj	agentic	2	trainstation-project/phase3-agentic-traces	e9dfcd09	term-terminaltraj/*.parquet	131072	-
+term-terminal-lego	agentic	2	trainstation-project/phase3-agentic-traces	e9dfcd09	term-terminal-lego/*.parquet	131072	-
+rts-resolved	agentic	2	trainstation-project/phase3-agentic-traces	e9dfcd09	rts-resolved/*.parquet	131072	-
+rts-good	agentic	2	trainstation-project/phase3-agentic-traces	e9dfcd09	rts-good/*.parquet	131072	-

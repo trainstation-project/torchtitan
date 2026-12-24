@@ -8,11 +8,10 @@ Qwen4 teacher). Config: `gpt_trainstation_4b_midtrain_phase3_sft` in
 ## Pipeline
 
 1. Data (`data_prep_1223/`): one table (`data_prep_1223/sets.tsv`) defines the 21 sets of the launch mix, their
-   Hugging Face sources at pinned revisions, filters and copies; `data_prep_1223/build_all.sh` downloads, filters,
-   tokenizes and links them into the mix folder. `data_prep_1223/README.md` documents every filter with its counts.
-   The tools it calls stay here: `convert_single_turn.py` and `ocr2_questions.py` (single-turn filters),
-   `scripts/data/prepare_qwen4_sft.py` (Qwen4 chat rendering and tokenization), `tokenize_traces.py` and
-   `verifier_access.py` (agentic rollouts), `last_turn_loss.py` (if_sft_v2) and `make_mix.py` (the mix folder).
+   Hugging Face sources at pinned revisions and copies; `data_prep_1223/build_all.sh` downloads them, tokenizes each
+   with `scripts/data/prepare_qwen4_sft.py` (Qwen4 chat rendering) and links them into the mix folder with
+   `make_mix.py`. The selection of the traces is not in this repository: the two dataset cards that
+   `data_prep_1223/README.md` points to have the rules, the code and the counts.
 2. Train (`midtrain_phase3.sh`, one node or several with `NNODES` and `NGPU`): `BalancedPackedSFTDataLoader` reads
    `<mix>/train/*.parquet` and packs one 128K row per GPU and micro-batch; 56 rows (7,340,032 tokens) a step, as in
    pretraining. The loader's window (`--dataloader.window_steps`, default 0) is the micro-batches of one step (7 on
