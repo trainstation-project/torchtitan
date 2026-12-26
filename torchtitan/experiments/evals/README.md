@@ -228,6 +228,31 @@ validator=BPBValidator.Config(
 )
 ```
 
+## Public baselines
+
+Qwen3-1.7B-Base, Llama 3.2 3B and Qwen3-4B-Base were run through
+`trainstation_full` with the same eval job as our checkpoints, so their
+numbers are directly comparable (same tasks, prompts, 4,096-token context,
+bf16; BPB is per byte, so it does not depend on the tokenizer). Results are in
+[`results/3p5b_step136000.md`](results/3p5b_step136000.md).
+
+How they were produced:
+
+1. Download the Hugging Face weights and tokenizer
+   (`Qwen/Qwen3-1.7B-Base`, `Qwen/Qwen3-4B-Base`, `meta-llama/Llama-3.2-3B`).
+2. Convert each to a DCP checkpoint at `step-1` with
+   `scripts/checkpoint_conversion/convert_from_hf.py`
+   (`scripts/gpt_trainstation/baseline_convert_devel.sbatch`).
+3. Evaluate with `--steps 1` and the configs `qwen3_1_7b_base_eval`,
+   `qwen3_4b_base_eval` (module `qwen3`) and `llama3_2_3b_base_eval` (module
+   `llama3`), passing the model's tokenizer via `--hf_assets_path`
+   (`scripts/gpt_trainstation/baseline_eval.sbatch`). OpenWebMath and Paloma
+   PTB run as single-process jobs.
+
+The converted checkpoints (38 GB) were deleted after the runs to free quota;
+only the per-task result files and `summary.json` are kept. To rerun a
+baseline, repeat steps 1 to 3.
+
 ## Limitations
 
 - Log-likelihood tasks only. The eval job does not run generative benchmarks

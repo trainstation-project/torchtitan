@@ -483,3 +483,25 @@ def sft_debugmodel(
         ),
         activation_checkpoint=SelectiveAC.Config(),
     )
+
+
+def _base_eval(flavor: str, assets: str, seq_len: int | None) -> Trainer.Config:
+    """A released Llama 3 model as an eval baseline (never trained here).
+
+    The context defaults to 4096 tokens, the context of the trainstation runs
+    it is compared against, so rolling perplexity windows are the same length.
+    """
+    model_spec = model_registry(flavor, seq_len=seq_len or 4096)
+    return Trainer.Config(
+        hf_assets_path=f"./assets/hf/{assets}",
+        model_spec=model_spec,
+        training=TrainingConfig(
+            num_tokens_per_microbatch_per_dp_rank=model_spec.max_context_length,
+            max_context_length=model_spec.max_context_length,
+            steps=1,
+        ),
+    )
+
+
+def llama3_2_3b_base_eval(seq_len: int | None = None) -> Trainer.Config:
+    return _base_eval("3B", "Llama-3.2-3B", seq_len)

@@ -533,3 +533,29 @@ def sft_qwen3_8b_math(seq_len: int | None = None) -> Trainer.Config:
         ),
         activation_checkpoint=SelectiveAC.Config(),
     )
+
+
+def _base_eval(flavor: str, assets: str, seq_len: int | None) -> Trainer.Config:
+    """A released Qwen3 base model as an eval baseline (never trained here).
+
+    The context defaults to 4096 tokens, the context of the trainstation runs
+    it is compared against, so rolling perplexity windows are the same length.
+    """
+    model_spec = model_registry(flavor, seq_len=seq_len or 4096)
+    return Trainer.Config(
+        hf_assets_path=f"./assets/hf/{assets}",
+        model_spec=model_spec,
+        training=TrainingConfig(
+            num_tokens_per_microbatch_per_dp_rank=model_spec.max_context_length,
+            max_context_length=model_spec.max_context_length,
+            steps=1,
+        ),
+    )
+
+
+def qwen3_1_7b_base_eval(seq_len: int | None = None) -> Trainer.Config:
+    return _base_eval("1.7B", "Qwen3-1.7B-Base", seq_len)
+
+
+def qwen3_4b_base_eval(seq_len: int | None = None) -> Trainer.Config:
+    return _base_eval("4B", "Qwen3-4B-Base", seq_len)

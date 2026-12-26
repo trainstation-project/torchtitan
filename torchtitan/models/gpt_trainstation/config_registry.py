@@ -37,6 +37,7 @@ from torchtitan.trainer import Trainer
 from . import _DEBUG_MUP, model_registry
 from .model import GptTrainstationModel
 from .mup import build_mup_dense, mup_adamw_optimizer, MuPTrainingConfig
+from .tokenizer import KimiTokenizer
 from .trainer import GptTrainstationMuPTrainer, GptTrainstationTrainer
 
 
@@ -295,12 +296,19 @@ def gpt_trainstation_4b(
     Attention runs FlashAttention 4 through FlexAttention's FLASH backend
     (Hopper or Blackwell; needs the ``flash-attn-4`` package).
     """
+    return _dense_4b(seq_len=seq_len, attn_backend="flex_flash")
+
+
+def _dense_4b(
+    *, seq_len: int | None, attn_backend: str
+) -> GptTrainstationTrainer.Config:
+    """The ``4b`` flavor's pretraining config with the given attention backend."""
     return _standard_dense_pretrain(
         "4b",
         seq_len=seq_len,
         lr=3e-4,
         initializer_range=0.02,
-        attn_backend="flex_flash",
+        attn_backend=attn_backend,
         vocab_size=162816,
         lr_scheduler=LRSchedulersContainer.Config(
             warmup_steps=2000,
@@ -311,6 +319,25 @@ def gpt_trainstation_4b(
         microbatch_size=16,
         steps=120000,
     )
+
+
+def gpt_trainstation_4b_flex_kimi(
+    seq_len: int | None = None,
+) -> GptTrainstationTrainer.Config:
+    """``gpt_trainstation_4b`` with FlexAttention's default backend and the
+    kimi-k3-d1 tokenizer, for evaluating its checkpoints off Hopper/Blackwell.
+
+    The model and its parameters are the same as ``gpt_trainstation_4b``, so
+    its checkpoints load unchanged; only the attention kernel differs (Triton
+    FlexAttention instead of FlashAttention 4), which runs on AMD GPUs too.
+    The tokenizer is the one the 4b run's data was tokenized with; download
+    it to ``hf_assets_path`` with
+    ``hf download trainstation-project/kimi-k3-d1 --local-dir assets/hf/kimi-k3-d1``.
+    """
+    config = _dense_4b(seq_len=seq_len, attn_backend="flex")
+    config.tokenizer = KimiTokenizer.Config()
+    config.hf_assets_path = "./assets/hf/kimi-k3-d1"
+    return config
 
 
 def gpt_trainstation_7b(
