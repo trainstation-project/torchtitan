@@ -60,6 +60,8 @@ def main() -> None:
     parser.add_argument("--lengths", type=int, nargs="+",
                         default=[4096, 8192, 16384, 32768])
     parser.add_argument("--tasks", nargs="+", default=TASKS)
+    parser.add_argument("--prefill_chunk", type=int, default=2048,
+                        help="tokens per prefill forward; lower it to save memory")
     parser.add_argument("--limit", type=int, default=100,
                         help="samples per task and length (RULER builds 500)")
     parser.add_argument("--shard", default="0/1", help="i/n: every n-th item from i")
@@ -80,6 +82,10 @@ def main() -> None:
         max_length=max(args.lengths) + 512,
         add_bos_token=False,
     )
+    lm.prefill_chunk = args.prefill_chunk
+    # Some models ship a large default max_new_tokens that would override the
+    # task's own generation length.
+    lm.model.generation_config.max_new_tokens = None
     for length, task in items:
         path = os.path.join(args.output_dir, f"{task}.{length}.json")
         if os.path.exists(path):
